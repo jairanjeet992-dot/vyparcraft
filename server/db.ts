@@ -1,0 +1,507 @@
+import { DatabaseSync } from 'node:sqlite';
+import path from 'node:path';
+import { computeInvoiceTax } from './gstEngine.ts';
+
+const dbPath = process.env.VYPARCRAFT_DB_PATH || path.join(process.cwd(), 'vyparcraft.db');
+export const db = new DatabaseSync(dbPath);
+
+db.exec(`
+  PRAGMA journal_mode = WAL;
+  PRAGMA foreign_keys = ON;
+
+  CREATE TABLE IF NOT EXISTS companies (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    gstin TEXT NOT NULL,
+    state_code TEXT NOT NULL,
+    state_name TEXT NOT NULL,
+    tax_regime TEXT NOT NULL DEFAULT 'regular',
+    fy_start TEXT NOT NULL DEFAULT '2026-04-01',
+    books_locked_until TEXT NOT NULL DEFAULT '',
+    address TEXT DEFAULT '',
+    phone TEXT DEFAULT '',
+    email TEXT DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS parties (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    type TEXT NOT NULL DEFAULT 'customer',
+    gstin TEXT DEFAULT '',
+    gst_treatment TEXT NOT NULL DEFAULT 'registered',
+    state_code TEXT NOT NULL,
+    state_name TEXT NOT NULL,
+    phone TEXT DEFAULT '',
+    email TEXT DEFAULT '',
+    address TEXT DEFAULT '',
+    opening_balance REAL NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    sku TEXT DEFAULT '',
+    hsn_sac TEXT NOT NULL,
+    unit TEXT NOT NULL DEFAULT 'PCS',
+    sale_price REAL NOT NULL DEFAULT 0,
+    purchase_price REAL NOT NULL DEFAULT 0,
+    gst_rate REAL NOT NULL DEFAULT 18,
+    cess_rate REAL NOT NULL DEFAULT 0,
+    stock_qty REAL NOT NULL DEFAULT 0,
+    min_stock REAL NOT NULL DEFAULT 5,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS invoices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    invoice_no TEXT NOT NULL,
+    doc_type TEXT NOT NULL DEFAULT 'sale',
+    invoice_date TEXT NOT NULL,
+    party_id INTEGER NOT NULL REFERENCES parties(id),
+    place_of_supply TEXT NOT NULL,
+    is_interstate INTEGER NOT NULL DEFAULT 0,
+    subtotal REAL NOT NULL DEFAULT 0,
+    cgst_total REAL NOT NULL DEFAULT 0,
+    sgst_total REAL NOT NULL DEFAULT 0,
+    igst_total REAL NOT NULL DEFAULT 0,
+    cess_total REAL NOT NULL DEFAULT 0,
+    round_off REAL NOT NULL DEFAULT 0,
+    grand_total REAL NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'posted',
+    irn TEXT DEFAULT NULL,
+    ack_no TEXT DEFAULT NULL,
+    eway_bill_no TEXT DEFAULT NULL,
+    notes TEXT DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS invoice_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    invoice_id INTEGER NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+    item_id INTEGER REFERENCES items(id),
+    item_name TEXT NOT NULL,
+    hsn_sac TEXT NOT NULL,
+    qty REAL NOT NULL,
+    rate REAL NOT NULL,
+    discount_pct REAL NOT NULL DEFAULT 0,
+    taxable_value REAL NOT NULL,
+    gst_rate REAL NOT NULL,
+    cgst REAL NOT NULL DEFAULT 0,
+    sgst REAL NOT NULL DEFAULT 0,
+    igst REAL NOT NULL DEFAULT 0,
+    cess REAL NOT NULL DEFAULT 0,
+    line_total REAL NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS audit_trails (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    timestamp TEXT NOT NULL DEFAULT (datetime('now')),
+    action TEXT NOT NULL,
+    entity_type TEXT NOT NULL,
+    entity_id INTEGER,
+    summary TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS payments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    payment_no TEXT NOT NULL,
+    payment_type TEXT NOT NULL DEFAULT 'in',
+    payment_date TEXT NOT NULL,
+    party_id INTEGER NOT NULL REFERENCES parties(id),
+    invoice_id INTEGER REFERENCES invoices(id),
+    mode TEXT NOT NULL DEFAULT 'upi',
+    amount REAL NOT NULL,
+    reference_no TEXT DEFAULT '',
+    notes TEXT DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS expenses (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    expense_date TEXT NOT NULL,
+    category TEXT NOT NULL,
+    vendor_name TEXT DEFAULT '',
+    amount REAL NOT NULL,
+    gst_amount REAL NOT NULL DEFAULT 0,
+    payment_mode TEXT NOT NULL DEFAULT 'cash',
+    notes TEXT DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS estimates (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    quote_no TEXT NOT NULL,
+    doc_kind TEXT NOT NULL DEFAULT 'estimate',
+    quote_date TEXT NOT NULL,
+    valid_until TEXT DEFAULT '',
+    party_id INTEGER NOT NULL REFERENCES parties(id),
+    place_of_supply TEXT NOT NULL,
+    subtotal REAL NOT NULL DEFAULT 0,
+    tax_total REAL NOT NULL DEFAULT 0,
+    grand_total REAL NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'open',
+    converted_invoice_id INTEGER REFERENCES invoices(id),
+    notes TEXT DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS estimate_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    estimate_id INTEGER NOT NULL REFERENCES estimates(id) ON DELETE CASCADE,
+    item_id INTEGER REFERENCES items(id),
+    item_name TEXT NOT NULL,
+    hsn_sac TEXT NOT NULL,
+    qty REAL NOT NULL,
+    rate REAL NOT NULL,
+    discount_pct REAL NOT NULL DEFAULT 0,
+    gst_rate REAL NOT NULL,
+    cess_rate REAL NOT NULL DEFAULT 0
+  );
+
+  CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    email TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'admin',
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS bank_accounts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    account_name TEXT NOT NULL,
+    bank_name TEXT NOT NULL,
+    account_no TEXT DEFAULT '',
+    ifsc TEXT DEFAULT '',
+    opening_balance REAL NOT NULL DEFAULT 0,
+    current_balance REAL NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS cheques (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    cheque_no TEXT NOT NULL,
+    cheque_type TEXT NOT NULL DEFAULT 'received',
+    party_name TEXT NOT NULL,
+    bank_name TEXT DEFAULT '',
+    amount REAL NOT NULL,
+    due_date TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS loans (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    lender_name TEXT NOT NULL,
+    account_no TEXT DEFAULT '',
+    principal REAL NOT NULL,
+    interest_rate REAL NOT NULL DEFAULT 10,
+    balance REAL NOT NULL,
+    emi_amount REAL NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS item_batches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    batch_no TEXT NOT NULL,
+    serial_no TEXT DEFAULT '',
+    expiry_date TEXT DEFAULT '',
+    godown TEXT NOT NULL DEFAULT 'Main Godown',
+    qty REAL NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS stock_transfers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    from_godown TEXT NOT NULL,
+    to_godown TEXT NOT NULL,
+    qty REAL NOT NULL,
+    transfer_date TEXT NOT NULL,
+    notes TEXT DEFAULT ''
+  );
+
+  CREATE TABLE IF NOT EXISTS manufacturing_orders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    order_no TEXT NOT NULL,
+    finished_item_id INTEGER NOT NULL REFERENCES items(id),
+    finished_qty REAL NOT NULL,
+    raw_item_id INTEGER NOT NULL REFERENCES items(id),
+    raw_qty REAL NOT NULL,
+    order_date TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'completed'
+  );
+
+  CREATE TABLE IF NOT EXISTS client_compliance (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    period TEXT NOT NULL,
+    gstr1_status TEXT NOT NULL DEFAULT 'pending',
+    gstr3b_status TEXT NOT NULL DEFAULT 'pending',
+    recon2b_status TEXT NOT NULL DEFAULT 'pending',
+    docs_sales INTEGER NOT NULL DEFAULT 0,
+    docs_purchase INTEGER NOT NULL DEFAULT 0,
+    docs_bank INTEGER NOT NULL DEFAULT 0,
+    docs_gstr2b INTEGER NOT NULL DEFAULT 0,
+    assigned_to TEXT DEFAULT 'Senior CA',
+    notes TEXT DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(company_id, period)
+  );
+
+  CREATE TABLE IF NOT EXISTS fixed_assets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    asset_name TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT 'Machinery',
+    purchase_date TEXT NOT NULL,
+    purchase_cost REAL NOT NULL DEFAULT 0,
+    depreciation_pct REAL NOT NULL DEFAULT 15,
+    notes TEXT DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS other_incomes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    income_date TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT 'Interest Received',
+    amount REAL NOT NULL DEFAULT 0,
+    payment_mode TEXT NOT NULL DEFAULT 'bank',
+    notes TEXT DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS cash_adjustments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    adj_date TEXT NOT NULL,
+    adj_type TEXT NOT NULL DEFAULT 'add',
+    amount REAL NOT NULL DEFAULT 0,
+    notes TEXT DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS ledger_rules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    keyword TEXT NOT NULL,
+    target_category TEXT NOT NULL,
+    target_type TEXT NOT NULL DEFAULT 'expense',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS service_reminders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    party_id INTEGER NOT NULL REFERENCES parties(id) ON DELETE CASCADE,
+    item_name TEXT NOT NULL,
+    due_date TEXT NOT NULL,
+    notes TEXT DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS loyalty_txns (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    party_id INTEGER NOT NULL REFERENCES parties(id) ON DELETE CASCADE,
+    invoice_id INTEGER,
+    points_delta REAL NOT NULL DEFAULT 0,
+    reason TEXT DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+`);
+
+const compCols = db.prepare('PRAGMA table_info(companies)').all() as Array<{ name: string }>;
+if (!compCols.some((c) => c.name === 'books_locked_until')) {
+  db.exec("ALTER TABLE companies ADD COLUMN books_locked_until TEXT NOT NULL DEFAULT ''");
+}
+
+export function logAudit(
+  companyId: number,
+  action: string,
+  entityType: string,
+  entityId: number | null,
+  summary: string,
+) {
+  db.prepare(
+    'INSERT INTO audit_trails (company_id, action, entity_type, entity_id, summary) VALUES (?, ?, ?, ?, ?)',
+  ).run(companyId, action, entityType, entityId, summary);
+}
+
+export function seedIfEmpty() {
+  const row = db.prepare('SELECT COUNT(*) as cnt FROM companies').get() as { cnt: number };
+  if (row.cnt > 0) return;
+
+  const compRes = db
+    .prepare(
+      `INSERT INTO companies (name, gstin, state_code, state_name, tax_regime, fy_start, address, phone, email)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      'Sample Traders Pvt Ltd',
+      '29AABCA0000A1Z5',
+      '29',
+      'Karnataka',
+      'regular',
+      '2026-04-01',
+      '100 Demo Road, Bengaluru 560001',
+      '+91 90000 00001',
+      'accounts@example.in',
+    );
+  const companyId = Number(compRes.lastInsertRowid);
+
+  const insertParty = db.prepare(
+    `INSERT INTO parties (company_id, name, type, gstin, gst_treatment, state_code, state_name, phone, email, address, opening_balance)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+
+  const p1 = Number(
+    insertParty.run(
+      companyId,
+      'Kaveri Retail Solutions',
+      'customer',
+      '29AABCK4321L1Z2',
+      'registered',
+      '29',
+      'Karnataka',
+      '9880123456',
+      'billing@kaveriretail.in',
+      'Jayanagar 4th Block, Bengaluru',
+      0,
+    ).lastInsertRowid,
+  );
+  const p2 = Number(
+    insertParty.run(
+      companyId,
+      'Sahyadri Tech Distributors',
+      'customer',
+      '27AABCS8765M1Z9',
+      'registered',
+      '27',
+      'Maharashtra',
+      '9820198765',
+      'ap@sahyadritech.in',
+      'Andheri East, Mumbai',
+      0,
+    ).lastInsertRowid,
+  );
+  const p3 = Number(
+    insertParty.run(
+      companyId,
+      'Nandi Wholesale Traders',
+      'supplier',
+      '29AABCN5544K1Z7',
+      'registered',
+      '29',
+      'Karnataka',
+      '9900112233',
+      'sales@nandiwholesale.in',
+      'Chickpet, Bengaluru',
+      0,
+    ).lastInsertRowid,
+  );
+  const p4 = Number(
+    insertParty.run(
+      companyId,
+      'Walk-in Retail Customer',
+      'customer',
+      '',
+      'unregistered',
+      '29',
+      'Karnataka',
+      '9000000000',
+      '',
+      'Bengaluru',
+      0,
+    ).lastInsertRowid,
+  );
+
+  const insertItem = db.prepare(
+    `INSERT INTO items (company_id, name, sku, hsn_sac, unit, sale_price, purchase_price, gst_rate, cess_rate, stock_qty, min_stock)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+
+  const i1 = Number(insertItem.run(companyId, 'Thermal POS Printer 3-Inch', 'POS-300', '8443', 'PCS', 6500, 4800, 18, 0, 24, 5).lastInsertRowid);
+  const i2 = Number(insertItem.run(companyId, 'Barcode Scanner Wireless', 'SCN-2D', '8471', 'PCS', 3200, 2200, 18, 0, 40, 8).lastInsertRowid);
+  const i3 = Number(insertItem.run(companyId, 'VyparCraft Pro Annual License', 'TAX-PRO', '9983', 'LIC', 4999, 0, 18, 0, 100, 10).lastInsertRowid);
+  const i4 = Number(insertItem.run(companyId, 'Thermal Paper Roll (Pack of 10)', 'TPR-10', '4802', 'BOX', 450, 310, 12, 0, 85, 15).lastInsertRowid);
+
+  const seedInvoice = (
+    invoiceNo: string,
+    docType: 'sale' | 'purchase',
+    date: string,
+    partyId: number,
+    pos: string,
+    status: 'posted' | 'paid',
+    lines: Array<{ item_id: number; item_name: string; hsn_sac: string; qty: number; rate: number; discount_pct: number; gst_rate: number; cess_rate: number }>,
+  ) => {
+    const calc = computeInvoiceTax('29', pos, 'regular', docType, lines);
+    const invRes = db
+      .prepare(
+        `INSERT INTO invoices (company_id, invoice_no, doc_type, invoice_date, party_id, place_of_supply, is_interstate, subtotal, cgst_total, sgst_total, igst_total, cess_total, round_off, grand_total, status, notes)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        companyId,
+        invoiceNo,
+        docType,
+        date,
+        partyId,
+        pos,
+        calc.is_interstate ? 1 : 0,
+        calc.subtotal,
+        calc.cgst_total,
+        calc.sgst_total,
+        calc.igst_total,
+        calc.cess_total,
+        calc.round_off,
+        calc.grand_total,
+        status,
+        'Seeded sample GST document',
+      );
+    const invId = Number(invRes.lastInsertRowid);
+    const insLine = db.prepare(
+      `INSERT INTO invoice_items (invoice_id, item_id, item_name, hsn_sac, qty, rate, discount_pct, taxable_value, gst_rate, cgst, sgst, igst, cess, line_total)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    for (const l of calc.lines) {
+      insLine.run(invId, l.item_id, l.item_name, l.hsn_sac, l.qty, l.rate, l.discount_pct, l.taxable_value, l.gst_rate, l.cgst, l.sgst, l.igst, l.cess, l.line_total);
+    }
+  };
+
+  seedInvoice('INV-2627-001', 'sale', '2026-12-05', p1, '29', 'paid', [
+    { item_id: i1, item_name: 'Thermal POS Printer 3-Inch', hsn_sac: '8443', qty: 4, rate: 6500, discount_pct: 0, gst_rate: 18, cess_rate: 0 },
+    { item_id: i4, item_name: 'Thermal Paper Roll (Pack of 10)', hsn_sac: '4802', qty: 10, rate: 450, discount_pct: 0, gst_rate: 12, cess_rate: 0 },
+  ]);
+  seedInvoice('INV-2627-002', 'sale', '2026-12-08', p2, '27', 'posted', [
+    { item_id: i2, item_name: 'Barcode Scanner Wireless', hsn_sac: '8471', qty: 15, rate: 3200, discount_pct: 5, gst_rate: 18, cess_rate: 0 },
+    { item_id: i3, item_name: 'VyparCraft Pro Annual License', hsn_sac: '9983', qty: 2, rate: 4999, discount_pct: 0, gst_rate: 18, cess_rate: 0 },
+  ]);
+  seedInvoice('PUR-2627-001', 'purchase', '2026-12-03', p3, '29', 'paid', [
+    { item_id: i1, item_name: 'Thermal POS Printer 3-Inch', hsn_sac: '8443', qty: 10, rate: 4800, discount_pct: 0, gst_rate: 18, cess_rate: 0 },
+  ]);
+  seedInvoice('INV-2627-003', 'sale', '2026-12-12', p4, '29', 'paid', [
+    { item_id: i4, item_name: 'Thermal Paper Roll (Pack of 10)', hsn_sac: '4802', qty: 4, rate: 450, discount_pct: 0, gst_rate: 12, cess_rate: 0 },
+  ]);
+
+  logAudit(companyId, 'SEED', 'company', companyId, 'Initialized Sample Traders Pvt Ltd with sample GST data');
+}

@@ -1,0 +1,23 @@
+# Dependencies & Build Outputs
+node_modules/
+dist/
+release/
+
+# Local SQLite Databases
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Investigation / Local Tool Artifacts
+*.cany/
+investigation.cany/
+vyaparapp/
+
+# Environment & Logs
+.env
+.env.*
+*.log
+.DS_Store
+Thumbs.db

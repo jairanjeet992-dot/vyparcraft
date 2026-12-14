@@ -1,0 +1,262 @@
+import type {
+  AppUser,
+  AuditTrail,
+  BankAccount,
+  BankStatementEntry,
+  CaClientPortfolioRow,
+  CashAdjustment,
+  ChequeRecord,
+  Company,
+  Estimate,
+  Expense,
+  FinancialReportData,
+  GstReturnSummary,
+  GstScrutinyCheck,
+  FixedAsset,
+  Gstr2bMatchRow,
+  Invoice,
+  InvoiceItemInput,
+  Item,
+  ItemBatch,
+  LedgerRule,
+  LoanAccount,
+  LoyaltyPartySummary,
+  LoyaltyTxn,
+  ManufacturingOrder,
+  OcrParsedBill,
+  OtherIncome,
+  Party,
+  PartyLedgerEntry,
+  Payment,
+  ServiceReminder,
+  StockTransfer,
+} from './types';
+
+async function request<T>(url: string, options?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    headers: { 'Content-Type': 'application/json' },
+    ...options,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: res.statusText }));
+    throw new Error(err.error || 'Request failed');
+  }
+  return res.json();
+}
+
+export const api = {
+  getStates: () => request<Array<{ code: string; name: string }>>('/api/states'),
+  getCompanies: () => request<Company[]>('/api/companies'),
+  createCompany: (data: Partial<Company>) =>
+    request<Company>('/api/companies', { method: 'POST', body: JSON.stringify(data) }),
+  updateCompany: (id: number, data: Partial<Company>) =>
+    request<Company>(`/api/companies/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+
+  getParties: (companyId: number) => request<Party[]>(`/api/parties?companyId=${companyId}`),
+  createParty: (data: Partial<Party>) =>
+    request<Party>('/api/parties', { method: 'POST', body: JSON.stringify(data) }),
+  deleteParty: (id: number) => request<{ ok: boolean }>(`/api/parties/${id}`, { method: 'DELETE' }),
+
+  getItems: (companyId: number) => request<Item[]>(`/api/items?companyId=${companyId}`),
+  createItem: (data: Partial<Item>) =>
+    request<Item>('/api/items', { method: 'POST', body: JSON.stringify(data) }),
+  adjustStock: (id: number, delta: number) =>
+    request<Item>(`/api/items/${id}/adjust-stock`, { method: 'POST', body: JSON.stringify({ delta }) }),
+
+  getInvoices: (companyId: number) => request<Invoice[]>(`/api/invoices?companyId=${companyId}`),
+  createInvoice: (data: {
+    company_id: number;
+    invoice_no: string;
+    doc_type: string;
+    invoice_date: string;
+    party_id: number;
+    place_of_supply: string;
+    status: string;
+    notes: string;
+    items: InvoiceItemInput[];
+  }) => request<Invoice>('/api/invoices', { method: 'POST', body: JSON.stringify(data) }),
+  updateInvoiceStatus: (id: number, status: string) =>
+    request<Invoice>(`/api/invoices/${id}/status`, { method: 'PATCH', body: JSON.stringify({ status }) }),
+  generateIrn: (id: number) =>
+    request<{ irn: string; ack_no: string }>(`/api/invoices/${id}/einvoice`, { method: 'POST' }),
+  generateEwayBill: (id: number) =>
+    request<{ eway_bill_no: string }>(`/api/invoices/${id}/ewaybill`, { method: 'POST' }),
+
+  getGstReturns: (companyId: number, period: string) =>
+    request<GstReturnSummary>(`/api/gst-returns?companyId=${companyId}&period=${period}`),
+  getAuditTrails: (companyId: number) => request<AuditTrail[]>(`/api/audit-trails?companyId=${companyId}`),
+
+  getPartyLedger: (partyId: number) =>
+    request<{ party: Party; ledger: PartyLedgerEntry[]; closing_balance: number }>(`/api/parties/${partyId}/ledger`),
+
+  getPayments: (companyId: number) => request<Payment[]>(`/api/payments?companyId=${companyId}`),
+  createPayment: (data: Partial<Payment>) =>
+    request<Payment>('/api/payments', { method: 'POST', body: JSON.stringify(data) }),
+
+  getExpenses: (companyId: number) => request<Expense[]>(`/api/expenses?companyId=${companyId}`),
+  createExpense: (data: Partial<Expense>) =>
+    request<Expense>('/api/expenses', { method: 'POST', body: JSON.stringify(data) }),
+  deleteExpense: (id: number) => request<{ ok: boolean }>(`/api/expenses/${id}`, { method: 'DELETE' }),
+
+  getFixedAssets: (companyId: number) => request<FixedAsset[]>(`/api/fixed-assets?companyId=${companyId}`),
+  createFixedAsset: (data: Partial<FixedAsset>) =>
+    request<FixedAsset>('/api/fixed-assets', { method: 'POST', body: JSON.stringify(data) }),
+  deleteFixedAsset: (id: number) => request<{ ok: boolean }>(`/api/fixed-assets/${id}`, { method: 'DELETE' }),
+
+  getOtherIncomes: (companyId: number) => request<OtherIncome[]>(`/api/other-incomes?companyId=${companyId}`),
+  createOtherIncome: (data: Partial<OtherIncome>) =>
+    request<OtherIncome>('/api/other-incomes', { method: 'POST', body: JSON.stringify(data) }),
+  deleteOtherIncome: (id: number) => request<{ ok: boolean }>(`/api/other-incomes/${id}`, { method: 'DELETE' }),
+
+  getCashAdjustments: (companyId: number) => request<CashAdjustment[]>(`/api/cash-adjustments?companyId=${companyId}`),
+  createCashAdjustment: (data: Partial<CashAdjustment>) =>
+    request<CashAdjustment>('/api/cash-adjustments', { method: 'POST', body: JSON.stringify(data) }),
+
+  getLedgerRules: (companyId: number) => request<LedgerRule[]>(`/api/ledger-rules?companyId=${companyId}`),
+  createLedgerRule: (data: Partial<LedgerRule>) =>
+    request<LedgerRule>('/api/ledger-rules', { method: 'POST', body: JSON.stringify(data) }),
+  deleteLedgerRule: (id: number) => request<{ ok: boolean }>(`/api/ledger-rules/${id}`, { method: 'DELETE' }),
+
+  getServiceReminders: (companyId: number) => request<ServiceReminder[]>(`/api/service-reminders?companyId=${companyId}`),
+  createServiceReminder: (data: Partial<ServiceReminder>) =>
+    request<ServiceReminder>('/api/service-reminders', { method: 'POST', body: JSON.stringify(data) }),
+  updateServiceReminderStatus: (id: number, status: ServiceReminder['status']) =>
+    request<{ ok: boolean }>(`/api/service-reminders/${id}/status`, { method: 'PATCH', body: JSON.stringify({ status }) }),
+  deleteServiceReminder: (id: number) => request<{ ok: boolean }>(`/api/service-reminders/${id}`, { method: 'DELETE' }),
+
+  getLoyalty: (companyId: number) =>
+    request<{ summary: LoyaltyPartySummary[]; txns: LoyaltyTxn[] }>(`/api/loyalty?companyId=${companyId}`),
+  createLoyaltyTxn: (data: Partial<LoyaltyTxn>) =>
+    request<LoyaltyTxn>('/api/loyalty', { method: 'POST', body: JSON.stringify(data) }),
+
+  getEstimates: (companyId: number) => request<Estimate[]>(`/api/estimates?companyId=${companyId}`),
+  createEstimate: (data: Partial<Estimate>) =>
+    request<Estimate>('/api/estimates', { method: 'POST', body: JSON.stringify(data) }),
+  convertEstimate: (id: number) =>
+    request<{ invoice_id: number; invoice_no: string }>(`/api/estimates/${id}/convert`, { method: 'POST' }),
+  convertInvoiceToReturn: (id: number) =>
+    request<Invoice>(`/api/invoices/${id}/convert-return`, { method: 'POST' }),
+
+  reconcileGstr2b: (companyId: number, period: string, portalBills: Array<{ invoice_no: string; supplier_gstin: string; taxable_value: number; tax: number }>) =>
+    request<{ rows: Gstr2bMatchRow[]; summary: { matched: number; mismatch: number; missing_in_books: number; missing_in_2b: number } }>(
+      '/api/gstr2b/reconcile',
+      { method: 'POST', body: JSON.stringify({ company_id: companyId, period, portal_bills: portalBills }) },
+    ),
+
+  getUsers: (companyId: number) => request<AppUser[]>(`/api/users?companyId=${companyId}`),
+  createUser: (data: Partial<AppUser>) =>
+    request<AppUser>('/api/users', { method: 'POST', body: JSON.stringify(data) }),
+  deleteUser: (id: number) => request<{ ok: boolean }>(`/api/users/${id}`, { method: 'DELETE' }),
+
+  getFinancialReports: (companyId: number) =>
+    request<FinancialReportData>(`/api/reports/financial?companyId=${companyId}`),
+
+  getBankAccounts: (companyId: number) => request<BankAccount[]>(`/api/bank-accounts?companyId=${companyId}`),
+  createBankAccount: (data: Partial<BankAccount>) =>
+    request<BankAccount>('/api/bank-accounts', { method: 'POST', body: JSON.stringify(data) }),
+
+  getCheques: (companyId: number) => request<ChequeRecord[]>(`/api/cheques?companyId=${companyId}`),
+  createCheque: (data: Partial<ChequeRecord>) =>
+    request<ChequeRecord>('/api/cheques', { method: 'POST', body: JSON.stringify(data) }),
+  updateChequeStatus: (id: number, status: string) =>
+    request<ChequeRecord>(`/api/cheques/${id}/status`, { method: 'PATCH', body: JSON.stringify({ status }) }),
+
+  getLoans: (companyId: number) => request<LoanAccount[]>(`/api/loans?companyId=${companyId}`),
+  createLoan: (data: Partial<LoanAccount>) =>
+    request<LoanAccount>('/api/loans', { method: 'POST', body: JSON.stringify(data) }),
+
+  getBatches: (companyId: number) => request<ItemBatch[]>(`/api/batches?companyId=${companyId}`),
+  createBatch: (data: Partial<ItemBatch>) =>
+    request<ItemBatch>('/api/batches', { method: 'POST', body: JSON.stringify(data) }),
+
+  getStockTransfers: (companyId: number) => request<StockTransfer[]>(`/api/stock-transfers?companyId=${companyId}`),
+  createStockTransfer: (data: Partial<StockTransfer>) =>
+    request<StockTransfer>('/api/stock-transfers', { method: 'POST', body: JSON.stringify(data) }),
+
+  getManufacturing: (companyId: number) => request<ManufacturingOrder[]>(`/api/manufacturing?companyId=${companyId}`),
+  createManufacturing: (data: Partial<ManufacturingOrder>) =>
+    request<ManufacturingOrder>('/api/manufacturing', { method: 'POST', body: JSON.stringify(data) }),
+
+  parseOcrBill: (text: string) =>
+    request<OcrParsedBill>(
+      '/api/ocr/parse-bill',
+      { method: 'POST', body: JSON.stringify({ text }) },
+    ),
+  parseOcrFile: (filename: string, mime_type: string, base64: string) =>
+    request<OcrParsedBill>(
+      '/api/ocr/parse-file',
+      { method: 'POST', body: JSON.stringify({ filename, mime_type, base64 }) },
+    ),
+
+  getCaPortfolio: (period: string) => request<CaClientPortfolioRow[]>(`/api/ca/portfolio?period=${period}`),
+  updateCaCompliance: (data: Partial<CaClientPortfolioRow> & { company_id: number; period: string }) =>
+    request<{ ok: boolean }>('/api/ca/compliance', { method: 'PUT', body: JSON.stringify(data) }),
+  getGstScrutiny: (companyId: number, period: string) =>
+    request<{ score: number; checks: GstScrutinyCheck[] }>(`/api/ca/scrutiny?companyId=${companyId}&period=${period}`),
+  parseBankStatement: (csv: string, companyId?: number) =>
+    request<{ entries: BankStatementEntry[] }>('/api/ca/bank-parse', {
+      method: 'POST',
+      body: JSON.stringify({ csv, company_id: companyId }),
+    }),
+  parseBankPdf: (dataUrl: string, fileName: string, companyId?: number) =>
+    request<{ entries: BankStatementEntry[]; csv: string; raw_text: string }>('/api/ca/bank-parse-pdf', {
+      method: 'POST',
+      body: JSON.stringify({ dataUrl, fileName, company_id: companyId }),
+    }),
+  pushBankStatement: (company_id: number, bank_account_id: number | null, entries: BankStatementEntry[]) =>
+    request<{ pushed: number; bank_delta: number }>('/api/ca/bank-push', {
+      method: 'POST',
+      body: JSON.stringify({ company_id, bank_account_id, entries }),
+    }),
+  bulkImportInvoices: (company_id: number, csv: string) =>
+    request<{ imported: number; skipped: string[] }>('/api/ca/bulk-import-invoices', {
+      method: 'POST',
+      body: JSON.stringify({ company_id, csv }),
+    }),
+  askTaxAssistant: (company_id: number, period: string, question: string) =>
+    request<{ answer: string; health_score: number }>('/api/ca/tax-assistant', {
+      method: 'POST',
+      body: JSON.stringify({ company_id, period, question }),
+    }),
+};
+
+declare global {
+  interface Window {
+    vyparcraftDesktop?: {
+      platform: string;
+      runtime: string;
+      savePdf: (defaultName: string) => Promise<{ ok: boolean; filePath?: string; canceled?: boolean; error?: string }>;
+      openPath: (targetPath: string) => Promise<string>;
+      printPage: () => Promise<boolean>;
+      setAutoLaunch: (enabled: boolean) => Promise<boolean>;
+      storeGet: (key?: string) => Promise<unknown>;
+      storeSet: (key: string, value: unknown) => Promise<boolean>;
+    };
+  }
+}
+
+export type CurrencyCode = 'INR' | 'USD' | 'AED';
+const CURRENCY_RATES: Record<CurrencyCode, number> = { INR: 1, USD: 0.012, AED: 0.044 };
+let activeCurrency: CurrencyCode = 'INR';
+
+export function setDisplayCurrency(currency: CurrencyCode) {
+  activeCurrency = currency;
+}
+
+export function formatINR(amount: number): string {
+  const converted = (amount || 0) * CURRENCY_RATES[activeCurrency];
+  return new Intl.NumberFormat(activeCurrency === 'INR' ? 'en-IN' : 'en-US', {
+    style: 'currency',
+    currency: activeCurrency,
+    maximumFractionDigits: 2,
+  }).format(converted);
+}
+
+/**
+ * Escapes CSV cells and neutralizes spreadsheet formula injection (=, +, -, @, tab, CR).
+ */
+export function csvCell(value: string | number | null | undefined): string {
+  const raw = String(value ?? '');
+  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
