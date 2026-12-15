@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { Download, FileCode2, GitCompare } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Download, FileCode2, GitCompare } from 'lucide-react';
 import { api, csvCell, formatINR } from '../api';
+import { getVyaparPrefs } from '../utils/appPrefs';
 import type { GstReturnSummary, Gstr2bMatchRow } from '../types';
 
 interface GstReturnsViewProps {
@@ -11,9 +12,13 @@ interface GstReturnsViewProps {
 
 export function GstReturnsView({ period, onChangePeriod, summary }: GstReturnsViewProps) {
   const [subTab, setSubTab] = useState<'gstr1' | 'gstr3b' | 'gstr2b' | 'gstr4' | 'gstr9' | 'recon'>('gstr1');
+  const [gstr1Mode, setGstr1Mode] = useState<'summary' | 'transactions'>('summary');
+  const [gstr1SectionFilter, setGstr1SectionFilter] = useState<string>('ALL');
+  const [showErrorsDetail, setShowErrorsDetail] = useState(false);
   const [compRate, setCompRate] = useState<number>(1);
   const [reconRows, setReconRows] = useState<Gstr2bMatchRow[] | null>(null);
   const [reconSummary, setReconSummary] = useState<{ matched: number; mismatch: number; missing_in_books: number; missing_in_2b: number } | null>(null);
+  const prefs = getVyaparPrefs();
 
   const runRecon = async (portalBills: Array<{ invoice_no: string; supplier_gstin: string; taxable_value: number; tax: number }>) => {
     if (!summary) return;
@@ -135,72 +140,282 @@ export function GstReturnsView({ period, onChangePeriod, summary }: GstReturnsVi
 
       {!summary ? (
         <div className="p-8 text-center text-slate-400">Loading GST data...</div>
-      ) : subTab === 'gstr1' ? (
-        <div className="space-y-6">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div className="bg-white rounded-xl border border-slate-200 p-5">
-              <p className="text-xs uppercase text-slate-500 font-medium">B2B Invoices (4A)</p>
-              <p className="text-xl font-bold text-slate-900 mt-1">{formatINR(summary.gstr1.b2b_taxable)}</p>
-              <p className="text-xs text-slate-500 mt-1">
-                {summary.gstr1.b2b_count} invoices &bull; Tax: {formatINR(summary.gstr1.b2b_tax)}
-              </p>
+      ) : subTab === 'gstr1' ? (() => {
+        const g1 = summary.gstr1;
+        const errs = g1.errors ?? { business: [], item: [], party: [], invoice: [], total: 0 };
+        const allErrs = [...errs.business, ...errs.item, ...errs.party, ...errs.invoice];
+        const sections = [
+          { key: 'B2B', label: 'B2B (4A, 4B, 4C, 6B, 6C)', count: g1.b2b_count, taxable: g1.b2b_taxable, tax: g1.b2b_tax },
+          { key: 'B2C(L)', label: 'B2C (L) (5A, 5B)', count: g1.b2cl_count ?? 0, taxable: g1.b2cl_taxable ?? 0, tax: g1.b2cl_tax ?? 0 },
+          { key: 'B2C(S)', label: 'B2C (S) (7)', count: g1.b2c_count, taxable: g1.b2c_taxable, tax: g1.b2c_tax },
+          { key: 'CDNR', label: 'Credit/Debit Notes Registered — CDNR (9A)', count: g1.cdnr_count, taxable: g1.cdnr_taxable, tax: g1.cdnr_tax },
+          { key: 'CDNUR', label: 'Credit/Debit Notes Unregistered — CDNUR (9B)', count: g1.cdnur_count ?? 0, taxable: g1.cdnur_taxable ?? 0, tax: g1.cdnur_tax ?? 0 },
+          { key: 'Export', label: 'Export / SEZ Supplies (6)', count: g1.export_count ?? 0, taxable: g1.export_taxable ?? 0, tax: g1.export_tax ?? 0 },
+          { key: 'Nil', label: 'Nil Rated, Exempted and Non GST (8)', count: g1.nil_count ?? 0, taxable: g1.nil_taxable ?? 0, tax: 0 },
+          { key: '11A', label: 'Advance Received (11A)', count: 0, taxable: g1.advance_received ?? 0, tax: 0 },
+          { key: '11B', label: 'Advance Adjusted (11B)', count: 0, taxable: g1.advance_adjusted ?? 0, tax: 0 },
+        ];
+        const txRows = (g1.transactions ?? []).filter((row) => gstr1SectionFilter === 'ALL' || row.section === gstr1SectionFilter);
+        return (
+        <div className="space-y-5">
+          {prefs.showGstr1Errors && (
+            <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+              <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 bg-slate-50/70">
+                <div className="flex flex-wrap items-center gap-3 text-xs">
+                  <span className="font-bold text-slate-800 uppercase tracking-wide flex items-center gap-1.5">
+                    {errs.total > 0 ? <AlertTriangle className="w-4 h-4 text-amber-500" /> : <CheckCircle2 className="w-4 h-4 text-emerald-600" />}
+                    GSTR Errors
+                  </span>
+                  {[
+                    { label: 'Business', n: errs.business.length },
+                    { label: 'Item', n: errs.item.length },
+                    { label: 'Party', n: errs.party.length },
+                    { label: 'Invoice', n: errs.invoice.length },
+                  ].map((pill) => (
+                    <span
+                      key={pill.label}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full font-semibold ${
+                        pill.n > 0 ? 'bg-rose-50 text-rose-700 border border-rose-200' : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                      }`}
+                    >
+                      {pill.label}: {pill.n > 0 ? `${pill.n} error${pill.n > 1 ? 's' : ''}` : '✓'}
+                    </span>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowErrorsDetail((v) => !v)}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-blue-600 hover:underline cursor-pointer"
+                >
+                  {showErrorsDetail ? 'Hide Errors' : `See All Errors (${errs.total})`}
+                  {showErrorsDetail ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                </button>
+              </div>
+              {showErrorsDetail && (
+                <div className="border-t border-slate-200 p-4">
+                  {allErrs.length === 0 ? (
+                    <p className="text-xs text-emerald-700 font-medium">All GSTR-1 validation checks passed! Ready for portal JSON filing.</p>
+                  ) : (
+                    <table className="w-full text-xs text-left">
+                      <thead className="text-slate-500 uppercase border-b border-slate-200">
+                        <tr>
+                          <th className="py-2 pr-3">Category</th>
+                          <th className="py-2 pr-3">Ref / Doc</th>
+                          <th className="py-2 pr-3">Entity</th>
+                          <th className="py-2 pr-3">Validation Issue</th>
+                          <th className="py-2">Suggested Fix</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {allErrs.map((er, idx) => (
+                          <tr key={idx}>
+                            <td className="py-2 pr-3 uppercase font-bold text-rose-600">{er.category}</td>
+                            <td className="py-2 pr-3 font-mono">{er.doc_no}</td>
+                            <td className="py-2 pr-3 font-medium text-slate-800">{er.entity_name}</td>
+                            <td className="py-2 pr-3 text-slate-700">{er.message}</td>
+                            <td className="py-2 text-blue-700">{er.fix_hint}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              )}
             </div>
-            <div className="bg-white rounded-xl border border-slate-200 p-5">
-              <p className="text-xs uppercase text-slate-500 font-medium">B2C Supplies (7)</p>
-              <p className="text-xl font-bold text-slate-900 mt-1">{formatINR(summary.gstr1.b2c_taxable)}</p>
-              <p className="text-xs text-slate-500 mt-1">
-                {summary.gstr1.b2c_count} invoices &bull; Tax: {formatINR(summary.gstr1.b2c_tax)}
-              </p>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="inline-flex rounded-lg border border-slate-200 bg-white p-1 text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => setGstr1Mode('summary')}
+                className={`px-3 py-1.5 rounded-md cursor-pointer ${gstr1Mode === 'summary' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'}`}
+              >
+                Summary View
+              </button>
+              <button
+                type="button"
+                onClick={() => setGstr1Mode('transactions')}
+                className={`px-3 py-1.5 rounded-md cursor-pointer ${gstr1Mode === 'transactions' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'}`}
+              >
+                Transaction View ({(g1.transactions ?? []).length})
+              </button>
             </div>
-            <div className="bg-white rounded-xl border border-slate-200 p-5">
-              <p className="text-xs uppercase text-slate-500 font-medium">Credit/Debit Notes (9B)</p>
-              <p className="text-xl font-bold text-slate-900 mt-1">{formatINR(summary.gstr1.cdnr_taxable)}</p>
-              <p className="text-xs text-slate-500 mt-1">
-                {summary.gstr1.cdnr_count} notes &bull; Tax: {formatINR(summary.gstr1.cdnr_tax)}
-              </p>
-            </div>
+            {gstr1Mode === 'transactions' && (
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                {['ALL', 'B2B', 'B2C(L)', 'B2C(S)', 'CDNR', 'CDNUR', 'Export', 'Nil'].map((sec) => (
+                  <button
+                    key={sec}
+                    type="button"
+                    onClick={() => setGstr1SectionFilter(sec)}
+                    className={`px-2.5 py-1 rounded-full font-medium cursor-pointer ${
+                      gstr1SectionFilter === sec ? 'bg-rose-600 text-white' : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    {sec}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
-          <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
-            <div className="px-5 py-3 border-b border-slate-200 font-semibold text-slate-800 text-sm">
-              HSN-wise Summary of Outward Supplies (Table 12)
-            </div>
-            <table className="w-full text-sm text-left">
-              <thead className="bg-slate-50 text-xs text-slate-500 uppercase">
-                <tr>
-                  <th className="px-4 py-3">HSN/SAC</th>
-                  <th className="px-4 py-3 text-right">Total Qty</th>
-                  <th className="px-4 py-3 text-right">Taxable Value</th>
-                  <th className="px-4 py-3 text-right">CGST</th>
-                  <th className="px-4 py-3 text-right">SGST</th>
-                  <th className="px-4 py-3 text-right">IGST</th>
-                  <th className="px-4 py-3 text-right">Total Tax</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {summary.gstr1.hsn_summary.map((h) => (
-                  <tr key={h.hsn_sac}>
-                    <td className="px-4 py-3 font-mono font-medium">{h.hsn_sac}</td>
-                    <td className="px-4 py-3 text-right">{h.qty}</td>
-                    <td className="px-4 py-3 text-right">{formatINR(h.taxable_value)}</td>
-                    <td className="px-4 py-3 text-right">{formatINR(h.cgst)}</td>
-                    <td className="px-4 py-3 text-right">{formatINR(h.sgst)}</td>
-                    <td className="px-4 py-3 text-right">{formatINR(h.igst)}</td>
-                    <td className="px-4 py-3 text-right font-semibold">{formatINR(h.total_tax)}</td>
-                  </tr>
-                ))}
-                {summary.gstr1.hsn_summary.length === 0 && (
+          {gstr1Mode === 'summary' ? (
+            <>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="bg-white rounded-xl border border-slate-200 p-5">
+                  <p className="text-xs uppercase text-slate-500 font-medium">B2B Invoices (4A)</p>
+                  <p className="text-xl font-bold text-slate-900 mt-1">{formatINR(g1.b2b_taxable)}</p>
+                  <p className="text-xs text-slate-500 mt-1">
+                    {g1.b2b_count} invoices &bull; Tax: {formatINR(g1.b2b_tax)}
+                  </p>
+                </div>
+                <div className="bg-white rounded-xl border border-slate-200 p-5">
+                  <p className="text-xs uppercase text-slate-500 font-medium">B2C Supplies (7)</p>
+                  <p className="text-xl font-bold text-slate-900 mt-1">{formatINR(g1.b2c_taxable)}</p>
+                  <p className="text-xs text-slate-500 mt-1">
+                    {g1.b2c_count} invoices &bull; Tax: {formatINR(g1.b2c_tax)}
+                  </p>
+                </div>
+                <div className="bg-white rounded-xl border border-slate-200 p-5">
+                  <p className="text-xs uppercase text-slate-500 font-medium">CDNR Registered Notes (9A)</p>
+                  <p className="text-xl font-bold text-slate-900 mt-1">{formatINR(g1.cdnr_taxable)}</p>
+                  <p className="text-xs text-slate-500 mt-1">
+                    {g1.cdnr_count} notes &bull; Tax: {formatINR(g1.cdnr_tax)}
+                  </p>
+                </div>
+              </div>
+
+              <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+                <div className="px-5 py-3 border-b border-slate-200 font-semibold text-slate-800 text-sm">
+                  GSTR-1 Table-wise Return Summary
+                </div>
+                <table className="w-full text-sm text-left">
+                  <thead className="bg-slate-50 text-xs text-slate-500 uppercase">
+                    <tr>
+                      <th className="px-4 py-3">Particulars / GST Table</th>
+                      <th className="px-4 py-3 text-right">No. of Records</th>
+                      <th className="px-4 py-3 text-right">Taxable Value</th>
+                      <th className="px-4 py-3 text-right">Total Tax</th>
+                      <th className="px-4 py-3 text-right">Invoice Value</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {sections.map((sec) => (
+                      <tr
+                        key={sec.key}
+                        onClick={() => {
+                          if (sec.count > 0) {
+                            setGstr1SectionFilter(sec.key);
+                            setGstr1Mode('transactions');
+                          }
+                        }}
+                        className={sec.count > 0 ? 'hover:bg-slate-50 cursor-pointer' : ''}
+                      >
+                        <td className="px-4 py-2.5 font-medium text-slate-800">{sec.label}</td>
+                        <td className="px-4 py-2.5 text-right">{sec.count}</td>
+                        <td className="px-4 py-2.5 text-right">{formatINR(sec.taxable)}</td>
+                        <td className="px-4 py-2.5 text-right">{formatINR(sec.tax)}</td>
+                        <td className="px-4 py-2.5 text-right font-semibold">{formatINR(sec.taxable + sec.tax)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+                <div className="px-5 py-3 border-b border-slate-200 font-semibold text-slate-800 text-sm">
+                  HSN-wise Summary of Outward Supplies (Table 12)
+                </div>
+                <table className="w-full text-sm text-left">
+                  <thead className="bg-slate-50 text-xs text-slate-500 uppercase">
+                    <tr>
+                      <th className="px-4 py-3">HSN/SAC</th>
+                      <th className="px-4 py-3 text-right">Total Qty</th>
+                      <th className="px-4 py-3 text-right">Taxable Value</th>
+                      <th className="px-4 py-3 text-right">CGST</th>
+                      <th className="px-4 py-3 text-right">SGST</th>
+                      <th className="px-4 py-3 text-right">IGST</th>
+                      <th className="px-4 py-3 text-right">Total Tax</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {g1.hsn_summary.map((h) => (
+                      <tr key={h.hsn_sac}>
+                        <td className="px-4 py-3 font-mono font-medium">{h.hsn_sac}</td>
+                        <td className="px-4 py-3 text-right">{h.qty}</td>
+                        <td className="px-4 py-3 text-right">{formatINR(h.taxable_value)}</td>
+                        <td className="px-4 py-3 text-right">{formatINR(h.cgst)}</td>
+                        <td className="px-4 py-3 text-right">{formatINR(h.sgst)}</td>
+                        <td className="px-4 py-3 text-right">{formatINR(h.igst)}</td>
+                        <td className="px-4 py-3 text-right font-semibold">{formatINR(h.total_tax)}</td>
+                      </tr>
+                    ))}
+                    {g1.hsn_summary.length === 0 && (
+                      <tr>
+                        <td colSpan={7} className="px-4 py-6 text-center text-slate-400">
+                          No outward supplies recorded for {period}.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          ) : (
+            <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-slate-50 text-slate-500 uppercase border-b border-slate-200">
                   <tr>
-                    <td colSpan={7} className="px-4 py-6 text-center text-slate-400">
-                      No outward supplies recorded for {period}.
-                    </td>
+                    <th className="px-3 py-3">Section</th>
+                    <th className="px-3 py-3">Date</th>
+                    <th className="px-3 py-3">Invoice / Note No.</th>
+                    <th className="px-3 py-3">Orig Ref</th>
+                    <th className="px-3 py-3">Party &amp; GSTIN</th>
+                    <th className="px-3 py-3">POS</th>
+                    <th className="px-3 py-3 text-right">Taxable</th>
+                    <th className="px-3 py-3 text-right">CGST</th>
+                    <th className="px-3 py-3 text-right">SGST</th>
+                    <th className="px-3 py-3 text-right">IGST</th>
+                    <th className="px-3 py-3 text-right">Total Value</th>
                   </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {txRows.map((row) => (
+                    <tr key={row.id} className="hover:bg-slate-50">
+                      <td className="px-3 py-2.5">
+                        <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-800 font-semibold">{row.section}</span>
+                      </td>
+                      <td className="px-3 py-2.5 text-slate-500">{row.invoice_date}</td>
+                      <td className="px-3 py-2.5 font-semibold text-slate-900">
+                        {row.invoice_no} {row.doc_type === 'credit_note' && <span className="text-rose-600">(CN)</span>}
+                      </td>
+                      <td className="px-3 py-2.5 font-mono text-slate-500">{row.orig_invoice_no || '-'}</td>
+                      <td className="px-3 py-2.5">
+                        <div className="font-medium text-slate-800">{row.party_name}</div>
+                        <div className="text-[11px] font-mono text-slate-400">{row.party_gstin}</div>
+                      </td>
+                      <td className="px-3 py-2.5 font-mono">{row.place_of_supply}</td>
+                      <td className="px-3 py-2.5 text-right">{formatINR(row.taxable_value)}</td>
+                      <td className="px-3 py-2.5 text-right">{formatINR(row.cgst)}</td>
+                      <td className="px-3 py-2.5 text-right">{formatINR(row.sgst)}</td>
+                      <td className="px-3 py-2.5 text-right">{formatINR(row.igst)}</td>
+                      <td className="px-3 py-2.5 text-right font-bold text-slate-900">{formatINR(row.grand_total)}</td>
+                    </tr>
+                  ))}
+                  {txRows.length === 0 && (
+                    <tr>
+                      <td colSpan={11} className="px-4 py-8 text-center text-slate-400">
+                        No GSTR-1 transactions match this section for {period}.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
-      ) : subTab === 'gstr3b' ? (
+        );
+      })() : subTab === 'gstr3b' ? (
         <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
           <table className="w-full text-sm text-left">
             <thead className="bg-slate-50 text-xs text-slate-500 uppercase border-b border-slate-200">

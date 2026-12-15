@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Barcode, Bell, BookOpen, Plus, Printer, Search, Trash2, X } from 'lucide-react';
 import { api, formatINR } from '../api';
 import { BarcodeSvg } from './BarcodeQr';
+import { suggestGstRate } from '../utils/hsnRates';
 import type { Company, GstTreatment, Item, Party, PartyLedgerEntry, PartyType } from '../types';
 
 interface PartiesViewProps {
@@ -9,14 +10,21 @@ interface PartiesViewProps {
   parties: Party[];
   states: Array<{ code: string; name: string }>;
   searchQuery?: string;
+  quickAddSeq?: number;
   onRefresh: () => Promise<void>;
 }
 
-export function PartiesView({ company, parties, states, searchQuery = '', onRefresh }: PartiesViewProps) {
+export function PartiesView({ company, parties, states, searchQuery = '', quickAddSeq = 0, onRefresh }: PartiesViewProps) {
   const [showAdd, setShowAdd] = useState(false);
+
+  useEffect(() => {
+    if (quickAddSeq > 0) setShowAdd(true);
+  }, [quickAddSeq]);
   const [showBulkWa, setShowBulkWa] = useState(false);
   const [waSelected, setWaSelected] = useState<number[]>([]);
-  const [waTemplate, setWaTemplate] = useState('Namaste {party}, gentle payment reminder from {company}. Please share payment confirmation at your convenience.');
+  const [waTemplate, setWaTemplate] = useState(
+    () => localStorage.getItem('vyparcraft_msg_rem') || 'Namaste {party}, gentle payment reminder from {company}. Please share payment confirmation at your convenience.',
+  );
   const [waCopied, setWaCopied] = useState(false);
   const [localQ, setLocalQ] = useState('');
   const [selectedId, setSelectedId] = useState<number | null>(parties[0]?.id ?? null);
@@ -357,16 +365,23 @@ interface ItemsViewProps {
   company: Company;
   items: Item[];
   searchQuery?: string;
+  quickAddSeq?: number;
   onRefresh: () => Promise<void>;
 }
 
-export function ItemsView({ company, items, searchQuery = '', onRefresh }: ItemsViewProps) {
-  const [itemTab, setItemTab] = useState<'PRODUCTS' | 'SERVICES' | 'CATEGORY'>('PRODUCTS');
+export function ItemsView({ company, items, searchQuery = '', quickAddSeq = 0, onRefresh }: ItemsViewProps) {
+  const [itemTab, setItemTab] = useState<'PRODUCTS' | 'SERVICES' | 'CATEGORY' | 'BULK_EDIT'>('PRODUCTS');
+  const [bulkDrafts, setBulkDrafts] = useState<Record<number, { sale_price: number; purchase_price: number; gst_rate: number; min_stock: number }>>({});
+  const [bulkSavedMsg, setBulkSavedMsg] = useState('');
   const [showAdd, setShowAdd] = useState(false);
+
+  useEffect(() => {
+    if (quickAddSeq > 0) setShowAdd(true);
+  }, [quickAddSeq]);
   const [localQ, setLocalQ] = useState('');
   const [selectedId, setSelectedId] = useState<number | null>(items[0]?.id ?? null);
   const [name, setName] = useState('');
-  const [hsnSac, setHsnSac] = useState('8471');
+  const [hsnSac, setHsnSac] = useState(() => localStorage.getItem('vyparcraft_default_hsn') || '8471');
   const [salePrice, setSalePrice] = useState('1000');
   const [purchasePrice, setPurchasePrice] = useState('750');
   const [gstRate, setGstRate] = useState('18');
@@ -392,6 +407,7 @@ export function ItemsView({ company, items, searchQuery = '', onRefresh }: Items
       purchase_price: Number(purchasePrice),
       gst_rate: Number(gstRate),
       stock_qty: Number(stockQty),
+      min_stock: Math.max(0, Number(localStorage.getItem('vyparcraft_item_low_stock') || 5)),
     });
     setName('');
     setShowAdd(false);
@@ -404,16 +420,26 @@ export function ItemsView({ company, items, searchQuery = '', onRefresh }: Items
       {/* VyaparApp PRODUCTS | SERVICES | CATEGORY top tab bar */}
       <div className="bg-white rounded-xl border border-slate-200 px-4 flex flex-wrap items-center justify-between">
         <div className="flex gap-6">
-          {(['PRODUCTS', 'SERVICES', 'CATEGORY'] as const).map((t) => (
+          {(['PRODUCTS', 'SERVICES', 'CATEGORY', 'BULK_EDIT'] as const).map((t) => (
             <button
               key={t}
               type="button"
-              onClick={() => setItemTab(t)}
+              onClick={() => {
+                setItemTab(t);
+                if (t === 'BULK_EDIT') {
+                  const next: Record<number, { sale_price: number; purchase_price: number; gst_rate: number; min_stock: number }> = {};
+                  for (const it of items) {
+                    next[it.id] = { sale_price: it.sale_price, purchase_price: it.purchase_price, gst_rate: it.gst_rate, min_stock: it.min_stock };
+                  }
+                  setBulkDrafts(next);
+                  setBulkSavedMsg('');
+                }
+              }}
               className={`py-3 text-xs font-bold tracking-wider border-b-2 transition-colors ${
                 itemTab === t ? 'border-blue-600 text-blue-600' : 'border-transparent text-slate-500 hover:text-slate-800'
               }`}
             >
-              {t}
+              {t.replace('_', ' ')}
             </button>
           ))}
         </div>
@@ -434,7 +460,25 @@ export function ItemsView({ company, items, searchQuery = '', onRefresh }: Items
           </div>
           <div>
             <label className="block text-xs font-medium text-slate-600 mb-1">HSN / SAC</label>
-            <input value={hsnSac} onChange={(e) => setHsnSac(e.target.value)} required className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm" />
+            <input
+              value={hsnSac}
+              onChange={(e) => {
+                const v = e.target.value;
+                setHsnSac(v);
+                const hit = suggestGstRate(v);
+                if (hit) setGstRate(String(hit.rate));
+              }}
+              required
+              className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+            />
+            {(() => {
+              const hit = suggestGstRate(hsnSac);
+              return hit ? (
+                <p className="text-[10px] text-emerald-700 mt-0.5 truncate" title={hit.label}>
+                  Auto {hit.rate}% • {hit.label}
+                </p>
+              ) : null;
+            })()}
           </div>
           <div>
             <label className="block text-xs font-medium text-slate-600 mb-1">Sale ₹</label>
@@ -464,7 +508,67 @@ export function ItemsView({ company, items, searchQuery = '', onRefresh }: Items
         </form>
       )}
 
-      {/* VyaparApp Master-Detail Split-Pane */}
+      {itemTab === 'BULK_EDIT' ? (
+        <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">Bulk Item Price, GST &amp; Min-Stock Editor</h3>
+              <p className="text-xs text-slate-500">Edit multiple items in one grid and save all changes together</p>
+            </div>
+            <div className="flex items-center gap-3">
+              {bulkSavedMsg && <span className="text-xs font-semibold text-emerald-700">{bulkSavedMsg}</span>}
+              <button
+                type="button"
+                onClick={async () => {
+                  const updates = items.map((it) => ({
+                    id: it.id,
+                    ...(bulkDrafts[it.id] ?? { sale_price: it.sale_price, purchase_price: it.purchase_price, gst_rate: it.gst_rate, min_stock: it.min_stock }),
+                  }));
+                  const res = await api.bulkUpdateItems(company.id, updates);
+                  setBulkSavedMsg(`Updated ${res.updated} items`);
+                  await onRefresh();
+                }}
+                className="bg-rose-600 hover:bg-rose-700 text-white px-4 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+              >
+                Save All Changes
+              </button>
+            </div>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm text-left">
+              <thead className="bg-slate-50 text-xs text-slate-500 uppercase border-b">
+                <tr><th className="px-4 py-3">Item</th><th className="px-4 py-3">HSN/SAC</th><th className="px-4 py-3 text-right">Sale ₹</th><th className="px-4 py-3 text-right">Purchase ₹</th><th className="px-4 py-3 text-right">GST %</th><th className="px-4 py-3 text-right">Min Stock</th></tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {items.map((it) => {
+                  const d = bulkDrafts[it.id] ?? { sale_price: it.sale_price, purchase_price: it.purchase_price, gst_rate: it.gst_rate, min_stock: it.min_stock };
+                  return (
+                    <tr key={it.id}>
+                      <td className="px-4 py-2 font-medium text-slate-800">{it.name}</td>
+                      <td className="px-4 py-2 font-mono text-xs text-slate-500">{it.hsn_sac}</td>
+                      <td className="px-4 py-2 text-right">
+                        <input type="number" value={d.sale_price} onChange={(e) => setBulkDrafts((p) => ({ ...p, [it.id]: { ...d, sale_price: Number(e.target.value) } }))} className="w-24 text-right border border-slate-200 rounded px-2 py-1 text-xs" />
+                      </td>
+                      <td className="px-4 py-2 text-right">
+                        <input type="number" value={d.purchase_price} onChange={(e) => setBulkDrafts((p) => ({ ...p, [it.id]: { ...d, purchase_price: Number(e.target.value) } }))} className="w-24 text-right border border-slate-200 rounded px-2 py-1 text-xs" />
+                      </td>
+                      <td className="px-4 py-2 text-right">
+                        <select value={d.gst_rate} onChange={(e) => setBulkDrafts((p) => ({ ...p, [it.id]: { ...d, gst_rate: Number(e.target.value) } }))} className="border border-slate-200 rounded px-2 py-1 text-xs">
+                          {[0, 5, 12, 18, 28].map((r) => <option key={r} value={r}>{r}%</option>)}
+                        </select>
+                      </td>
+                      <td className="px-4 py-2 text-right">
+                        <input type="number" value={d.min_stock} onChange={(e) => setBulkDrafts((p) => ({ ...p, [it.id]: { ...d, min_stock: Number(e.target.value) } }))} className="w-20 text-right border border-slate-200 rounded px-2 py-1 text-xs" />
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : (
+      /* VyaparApp Master-Detail Split-Pane */
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 min-h-[65vh]">
         {/* Left Item List */}
         <div className="bg-white rounded-xl border border-slate-200 overflow-hidden flex flex-col">
@@ -599,6 +703,7 @@ export function ItemsView({ company, items, searchQuery = '', onRefresh }: Items
           )}
         </div>
       </div>
+      )}
 
       {barcodeItem && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">

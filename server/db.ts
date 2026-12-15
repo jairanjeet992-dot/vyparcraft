@@ -71,6 +71,7 @@ db.exec(`
     igst_total REAL NOT NULL DEFAULT 0,
     cess_total REAL NOT NULL DEFAULT 0,
     round_off REAL NOT NULL DEFAULT 0,
+    additional_charges REAL NOT NULL DEFAULT 0,
     grand_total REAL NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'posted',
     irn TEXT DEFAULT NULL,
@@ -328,11 +329,38 @@ db.exec(`
     reason TEXT DEFAULT '',
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
+
+  CREATE TABLE IF NOT EXISTS recurring_invoices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    party_id INTEGER NOT NULL REFERENCES parties(id) ON DELETE CASCADE,
+    item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    qty REAL NOT NULL DEFAULT 1,
+    frequency TEXT NOT NULL DEFAULT 'monthly',
+    next_run_date TEXT NOT NULL,
+    last_run_date TEXT DEFAULT '',
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
 `);
 
 const compCols = db.prepare('PRAGMA table_info(companies)').all() as Array<{ name: string }>;
 if (!compCols.some((c) => c.name === 'books_locked_until')) {
   db.exec("ALTER TABLE companies ADD COLUMN books_locked_until TEXT NOT NULL DEFAULT ''");
+}
+const invCols = db.prepare('PRAGMA table_info(invoices)').all() as Array<{ name: string }>;
+if (!invCols.some((c) => c.name === 'additional_charges')) {
+  db.exec('ALTER TABLE invoices ADD COLUMN additional_charges REAL NOT NULL DEFAULT 0');
+}
+if (!invCols.some((c) => c.name === 'orig_invoice_no')) {
+  db.exec("ALTER TABLE invoices ADD COLUMN orig_invoice_no TEXT NOT NULL DEFAULT ''");
+}
+if (!invCols.some((c) => c.name === 'orig_invoice_date')) {
+  db.exec("ALTER TABLE invoices ADD COLUMN orig_invoice_date TEXT NOT NULL DEFAULT ''");
+}
+if (!invCols.some((c) => c.name === 'meta_json')) {
+  db.exec("ALTER TABLE invoices ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}'");
 }
 
 export function logAudit(

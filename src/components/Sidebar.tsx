@@ -42,7 +42,8 @@ export type NavTab =
 
 interface SidebarProps {
   activeTab: NavTab;
-  onSelectTab: (tab: NavTab, subTab?: 'banks' | 'cash' | 'cheques' | 'loans') => void;
+  activeSubKey?: string;
+  onSelectTab: (tab: NavTab, subTab?: string, isQuickAdd?: boolean) => void;
   companies: Company[];
   activeCompany: Company | null;
   onSwitchCompany: (id: number) => void;
@@ -54,7 +55,8 @@ interface SidebarProps {
 
 interface NavChild {
   id: NavTab;
-  subTab?: 'banks' | 'cash' | 'cheques' | 'loans';
+  subTab?: string;
+  hasPlus?: boolean;
   label: string;
   icon: React.FC<{ className?: string }>;
 }
@@ -77,8 +79,14 @@ const NAV_ENTRIES: NavEntry[] = [
     label: 'Sale',
     icon: ReceiptText,
     children: [
-      { id: 'billing', label: 'Sale Invoices & POS', icon: ReceiptText },
-      { id: 'estimates', label: 'Estimates, Orders & Challan', icon: ClipboardList },
+      { id: 'billing', subTab: 'sale', hasPlus: true, label: 'Sale Invoices', icon: ReceiptText },
+      { id: 'estimates', subTab: 'estimate', hasPlus: true, label: 'Estimate/ Quotation', icon: ClipboardList },
+      { id: 'estimates', subTab: 'proforma', hasPlus: true, label: 'Proforma Invoice', icon: ClipboardList },
+      { id: 'payments', subTab: 'payment_in', hasPlus: true, label: 'Payment-In', icon: Wallet },
+      { id: 'estimates', subTab: 'sale_order', hasPlus: true, label: 'Sale Order', icon: ClipboardList },
+      { id: 'estimates', subTab: 'delivery_challan', hasPlus: true, label: 'Delivery Challan', icon: ClipboardList },
+      { id: 'billing', subTab: 'credit_note', hasPlus: true, label: 'Sale Return/ Credit Note', icon: ReceiptText },
+      { id: 'billing', subTab: 'pos', label: 'VyparCraft POS', icon: ReceiptText },
     ],
   },
   {
@@ -86,8 +94,11 @@ const NAV_ENTRIES: NavEntry[] = [
     label: 'Purchase & Expense',
     icon: Wallet,
     children: [
-      { id: 'payments', label: 'Payments & Expenses', icon: Wallet },
-      { id: 'inventory_adv', label: 'Batch, Transfer & OCR', icon: Layers },
+      { id: 'billing', subTab: 'purchase', hasPlus: true, label: 'Purchase Bills', icon: ReceiptText },
+      { id: 'payments', subTab: 'payment_out', hasPlus: true, label: 'Payment-Out', icon: Wallet },
+      { id: 'payments', subTab: 'expenses', hasPlus: true, label: 'Expenses', icon: Wallet },
+      { id: 'estimates', subTab: 'purchase_order', hasPlus: true, label: 'Purchase Order', icon: ClipboardList },
+      { id: 'billing', subTab: 'debit_note', hasPlus: true, label: 'Purchase Return/ Dr. Note', icon: ReceiptText },
     ],
   },
   {
@@ -96,7 +107,8 @@ const NAV_ENTRIES: NavEntry[] = [
     icon: TrendingUp,
     children: [
       { id: 'ca_suite', label: 'CA Practice & Automation', icon: ShieldCheck },
-      { id: 'tax_assistant', label: 'Smart Tax Assistant', icon: Bot },
+      { id: 'tax_assistant', label: 'Smart Tax Assistant & ITR-4', icon: Bot },
+      { id: 'payments', subTab: 'reminders', label: 'Service Reminders & Loyalty', icon: TrendingUp },
     ],
   },
   {
@@ -104,10 +116,10 @@ const NAV_ENTRIES: NavEntry[] = [
     label: 'Cash & Bank',
     icon: Landmark,
     children: [
-      { id: 'banking', subTab: 'banks', label: 'Bank Accounts', icon: Landmark },
-      { id: 'banking', subTab: 'cash', label: 'Cash In Hand', icon: Wallet },
+      { id: 'banking', subTab: 'banks', hasPlus: true, label: 'Bank Accounts', icon: Landmark },
+      { id: 'banking', subTab: 'cash', hasPlus: true, label: 'Cash In Hand', icon: Wallet },
       { id: 'banking', subTab: 'cheques', label: 'Cheques', icon: ReceiptText },
-      { id: 'banking', subTab: 'loans', label: 'Loan Accounts', icon: Building2 },
+      { id: 'banking', subTab: 'loans', hasPlus: true, label: 'Loan Accounts', icon: Building2 },
     ],
   },
   { key: 'reports', label: 'Reports', icon: BarChart3, tab: 'reports' },
@@ -116,7 +128,8 @@ const NAV_ENTRIES: NavEntry[] = [
     label: 'Utilities',
     icon: Wrench,
     children: [
-      { id: 'returns', label: 'GST Returns (1/3B/2B)', icon: FileSpreadsheet },
+      { id: 'returns', label: 'GST Returns (1/3B/2B/4/9)', icon: FileSpreadsheet },
+      { id: 'inventory_adv', label: 'Batch, Transfer & OCR', icon: Layers },
       { id: 'audit', label: 'Audit Trail', icon: History },
     ],
   },
@@ -125,6 +138,7 @@ const NAV_ENTRIES: NavEntry[] = [
 
 export function Sidebar({
   activeTab,
+  activeSubKey,
   onSelectTab,
   companies,
   activeCompany,
@@ -143,6 +157,17 @@ export function Sidebar({
 
   const toggleGroup = (key: string) => {
     setExpanded((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const isChildVisible = (child: NavChild): boolean => {
+    if (child.id === 'estimates') {
+      if (child.subTab === 'estimate' && localStorage.getItem('vyparcraft_mod_estimate') === 'false') return false;
+      if (child.subTab === 'proforma' && localStorage.getItem('vyparcraft_mod_proforma') === 'false') return false;
+      if ((child.subTab === 'sale_order' || child.subTab === 'purchase_order') && localStorage.getItem('vyparcraft_mod_order') === 'false') return false;
+      if (child.subTab === 'delivery_challan' && localStorage.getItem('vyparcraft_mod_challan') === 'false') return false;
+    }
+    if (child.id === 'audit' && localStorage.getItem('vyparcraft_audit_on') === 'false') return false;
+    return true;
   };
 
   return (
@@ -206,23 +231,42 @@ export function Sidebar({
                 </button>
                 {isOpen && (
                   <div className="bg-slate-950/35 py-0.5">
-                    {entry.children.map((child) => {
+                    {entry.children.filter(isChildVisible).map((child) => {
                       const ChildIcon = child.icon;
-                      const childActive = activeTab === child.id && !child.subTab;
+                      const childActive = child.subTab
+                        ? activeTab === child.id && activeSubKey === `${child.id}:${child.subTab}`
+                        : activeTab === child.id && !activeSubKey;
                       return (
-                        <button
+                        <div
                           key={`${child.id}-${child.subTab || child.label}`}
-                          type="button"
-                          onClick={() => onSelectTab(child.id, child.subTab)}
-                          className={`w-full flex items-center gap-2.5 pl-10 pr-3 py-1.5 text-xs transition-colors border-l-4 ${
+                          className={`w-full flex items-center justify-between pl-8 pr-3 py-1.5 text-xs transition-colors border-l-4 ${
                             childActive
                               ? 'border-rose-600 bg-slate-800 text-white font-semibold'
                               : 'border-transparent text-slate-400 hover:text-slate-100 hover:bg-slate-800/40'
                           }`}
                         >
-                          <ChildIcon className="w-3.5 h-3.5 shrink-0" />
-                          <span className="truncate">{child.label}</span>
-                        </button>
+                          <button
+                            type="button"
+                            onClick={() => onSelectTab(child.id, child.subTab, false)}
+                            className="flex items-center gap-2.5 truncate flex-1 text-left cursor-pointer"
+                          >
+                            <ChildIcon className="w-3.5 h-3.5 shrink-0" />
+                            <span className="truncate">{child.label}</span>
+                          </button>
+                          {child.hasPlus && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onSelectTab(child.id, child.subTab, true);
+                              }}
+                              title={`Quick Add ${child.label}`}
+                              className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
+                            >
+                              <Plus className="w-3.5 h-3.5 shrink-0" />
+                            </button>
+                          )}
+                        </div>
                       );
                     })}
                   </div>

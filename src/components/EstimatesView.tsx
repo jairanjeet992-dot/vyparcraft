@@ -1,13 +1,14 @@
-import React, { useState } from 'react';
-import { ArrowRightCircle, Plus, Printer } from 'lucide-react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { ArrowRightCircle, Plus, Printer, Repeat, Trash2 } from 'lucide-react';
 import { api, formatINR } from '../api';
-import type { Company, Estimate, Item, Party } from '../types';
+import type { Company, Estimate, Item, Party, RecurringInvoice } from '../types';
 
 interface EstimatesViewProps {
   company: Company;
   parties: Party[];
   items: Item[];
   estimates: Estimate[];
+  quickLaunch?: { kind: 'estimate' | 'proforma' | 'sale_order' | 'purchase_order' | 'delivery_challan'; seq: number; openForm?: boolean } | null;
   onRefresh: () => Promise<void>;
   onConverted: () => void;
 }
@@ -17,10 +18,35 @@ export function EstimatesView({
   parties,
   items,
   estimates,
+  quickLaunch,
   onRefresh,
   onConverted,
 }: EstimatesViewProps) {
+  const [viewMode, setViewMode] = useState<'docs' | 'recurring'>('docs');
+  const [showForm, setShowForm] = useState(true);
+  const [recurring, setRecurring] = useState<RecurringInvoice[]>([]);
+  const [recTitle, setRecTitle] = useState('Monthly Retainer');
+  const [recFreq, setRecFreq] = useState<'weekly' | 'monthly' | 'quarterly'>('monthly');
+  const [recNextDate, setRecNextDate] = useState(new Date().toISOString().slice(0, 10));
   const [quoteNo, setQuoteNo] = useState(`EST-2627-${String(estimates.length + 1).padStart(3, '0')}`);
+
+  const loadRecurring = useCallback(async () => {
+    const rows = await api.getRecurring(company.id);
+    setRecurring(rows);
+  }, [company.id]);
+
+  useEffect(() => {
+    void loadRecurring();
+  }, [loadRecurring]);
+
+  useEffect(() => {
+    if (!quickLaunch) return;
+    setViewMode('docs');
+    setDocKind(quickLaunch.kind);
+    setFilterKind(quickLaunch.kind);
+    setQuoteNo(`${kindPrefix(quickLaunch.kind)}-2627-${String(estimates.length + 1).padStart(3, '0')}`);
+    setShowForm(quickLaunch.openForm !== false);
+  }, [quickLaunch, estimates.length]);
   const [docKind, setDocKind] = useState<'estimate' | 'proforma' | 'sale_order' | 'purchase_order' | 'delivery_challan'>('estimate');
   const [filterKind, setFilterKind] = useState<'all' | 'estimate' | 'proforma' | 'sale_order' | 'purchase_order' | 'delivery_challan'>('all');
   const [partyId, setPartyId] = useState<number>(parties[0]?.id ?? 0);
@@ -70,11 +96,136 @@ export function EstimatesView({
 
   return (
     <div className="space-y-6">
-      <div>
-        <h2 className="text-2xl font-bold text-slate-900">Estimates, Orders &amp; Delivery Challans</h2>
-        <p className="text-sm text-slate-500">Create quotations, proforma, sale/purchase orders &amp; delivery challans and convert them into GST Invoices in one click</p>
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h2 className="text-2xl font-bold text-slate-900">Estimates, Orders, Challans &amp; Recurring</h2>
+          <p className="text-sm text-slate-500">Create quotations, proforma, sale/purchase orders, delivery challans &amp; recurring schedules</p>
+        </div>
+        <div className="flex items-center gap-2">
+          {viewMode === 'docs' && (
+            <button
+              type="button"
+              onClick={() => setShowForm((v) => !v)}
+              className="inline-flex items-center gap-1.5 bg-rose-600 hover:bg-rose-700 text-white px-4 py-1.5 rounded-full text-xs font-semibold shadow-xs cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" /> Add {docKind === 'proforma' ? 'Proforma' : docKind === 'sale_order' ? 'Sale Order' : docKind === 'purchase_order' ? 'Purchase Order' : docKind === 'delivery_challan' ? 'Delivery Challan' : 'Estimate'}
+            </button>
+          )}
+          <div className="inline-flex bg-slate-100 rounded-lg p-1 text-xs font-medium">
+          <button
+            type="button"
+            onClick={() => setViewMode('docs')}
+            className={`px-3 py-1.5 rounded-md cursor-pointer ${viewMode === 'docs' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'}`}
+          >
+            Estimates &amp; Orders
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode('recurring')}
+            className={`px-3 py-1.5 rounded-md cursor-pointer ${viewMode === 'recurring' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'}`}
+          >
+            <Repeat className="w-3.5 h-3.5 inline mr-1" /> Recurring ({recurring.length})
+          </button>
+        </div>
+        </div>
       </div>
 
+      {viewMode === 'recurring' ? (
+        <div className="space-y-5">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              await api.createRecurring({
+                company_id: company.id,
+                title: recTitle,
+                party_id: partyId || parties[0]?.id,
+                item_id: itemId || items[0]?.id,
+                qty,
+                frequency: recFreq,
+                next_run_date: recNextDate,
+              });
+              await loadRecurring();
+            }}
+            className="bg-white rounded-xl border border-slate-200 p-5 grid grid-cols-1 md:grid-cols-6 gap-3 items-end"
+          >
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Schedule Title</label>
+              <input value={recTitle} onChange={(e) => setRecTitle(e.target.value)} required className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm" />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Customer</label>
+              <select value={partyId || parties[0]?.id || ''} onChange={(e) => setPartyId(Number(e.target.value))} className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm">
+                {parties.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Item / Service</label>
+              <select value={itemId || items[0]?.id || ''} onChange={(e) => setItemId(Number(e.target.value))} className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm">
+                {items.map((it) => <option key={it.id} value={it.id}>{it.name} ({formatINR(it.sale_price)})</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Frequency</label>
+              <select value={recFreq} onChange={(e) => setRecFreq(e.target.value as 'weekly' | 'monthly' | 'quarterly')} className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm">
+                <option value="weekly">Weekly</option>
+                <option value="monthly">Monthly</option>
+                <option value="quarterly">Quarterly</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Next Run Date</label>
+              <input type="date" value={recNextDate} onChange={(e) => setRecNextDate(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm" />
+            </div>
+            <button type="submit" className="bg-rose-600 hover:bg-rose-700 text-white px-4 py-2 rounded-lg text-sm font-medium inline-flex items-center justify-center gap-1 cursor-pointer">
+              <Plus className="w-4 h-4" /> Add Schedule
+            </button>
+          </form>
+          <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+            <table className="w-full text-sm text-left">
+              <thead className="bg-slate-50 text-xs text-slate-500 uppercase border-b">
+                <tr><th className="px-4 py-3">Title</th><th className="px-4 py-3">Party</th><th className="px-4 py-3">Item</th><th className="px-4 py-3">Frequency</th><th className="px-4 py-3">Next Run</th><th className="px-4 py-3 text-right">Actions</th></tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {recurring.map((r) => (
+                  <tr key={r.id}>
+                    <td className="px-4 py-3 font-medium">{r.title}</td>
+                    <td className="px-4 py-3">{r.party_name}</td>
+                    <td className="px-4 py-3">{r.item_name} x{r.qty}</td>
+                    <td className="px-4 py-3 capitalize">{r.frequency}</td>
+                    <td className="px-4 py-3 text-slate-600">{r.next_run_date}</td>
+                    <td className="px-4 py-3 text-right space-x-2">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await api.generateRecurring(r.id);
+                          await loadRecurring();
+                          await onRefresh();
+                          onConverted();
+                        }}
+                        className="inline-flex items-center gap-1 text-xs font-medium bg-slate-900 text-white px-3 py-1.5 rounded-lg hover:bg-slate-800 cursor-pointer"
+                      >
+                        Generate Now <ArrowRightCircle className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void api.deleteRecurring(r.id).then(loadRecurring)}
+                        className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                        aria-label="Delete recurring"
+                      >
+                        <Trash2 className="w-4 h-4 inline" />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+                {recurring.length === 0 && <tr><td colSpan={6} className="px-4 py-6 text-center text-slate-400">No recurring schedules yet.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : (
+        <>
+
+      {showForm && (
       <form onSubmit={handleCreate} className="bg-white rounded-xl border border-slate-200 p-5 grid grid-cols-1 md:grid-cols-6 gap-3 items-end">
         <div>
           <label className="block text-xs font-medium text-slate-600 mb-1">Type</label>
@@ -122,6 +273,7 @@ export function EstimatesView({
           <Plus className="w-4 h-4" /> Create
         </button>
       </form>
+      )}
 
       <div className="flex flex-wrap gap-2">
         {[
@@ -198,6 +350,8 @@ export function EstimatesView({
           </tbody>
         </table>
       </div>
+        </>
+      )}
     </div>
   );
 }

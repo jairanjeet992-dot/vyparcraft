@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { answerTaxQuestion, categorizeBankStatementCsv, extractBankCsvFromRawText, parseBulkInvoiceCsv, runGstScrutiny } from './caAutomation.ts';
+import { computeItrComparison } from '../src/utils/itr.ts';
 import type { Company, Invoice, InvoiceItem, Party } from '../src/types.ts';
 
 describe('CA Automation & Scrutiny Engine', () => {
@@ -61,5 +62,36 @@ BULK-001,2026-12-10,sale,Demo Buyer,27AABCS8765M1Z9,,Thermal Printer,8443,2,5000
     assert.equal(rows[0].target_type, 'payment_in');
     assert.equal(rows[1].debit, 15000);
     assert.equal(rows[1].suggested_category, 'Office Rent');
+  });
+
+  it('computes ITR-4 44AD/44ADA Old vs New Regime with 87A rebate and 234B/C interest', () => {
+    const under12L = computeItrComparison({
+      scheme: '44AD',
+      digitalTurnover: 10_000_000,
+      cashTurnover: 2_000_000,
+      otherIncome: 0,
+      deductions80C_80D: 150_000,
+      age: 35,
+      tdsTcsPaid: 0,
+      advanceTaxPaid: 0,
+    });
+    assert.equal(under12L.presumptiveProfit, 760_000);
+    assert.equal(under12L.newRegime.netPayable, 0);
+    assert.equal(under12L.recommended, 'new');
+
+    const highProf = computeItrComparison({
+      scheme: '44ADA',
+      digitalTurnover: 4_000_000,
+      cashTurnover: 0,
+      otherIncome: 0,
+      deductions80C_80D: 0,
+      age: 35,
+      tdsTcsPaid: 0,
+      advanceTaxPaid: 0,
+    });
+    assert.equal(highProf.presumptiveProfit, 2_000_000);
+    assert.ok(highProf.newRegime.totalTax > 0);
+    assert.ok(highProf.newRegime.interest234B > 0);
+    assert.ok(highProf.newRegime.interest234C > 0);
   });
 });

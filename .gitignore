@@ -14,6 +14,7 @@ release/
 *.cany/
 investigation.cany/
 vyaparapp/
+vyaparapp-2/
 
 # Environment & Logs
 .env

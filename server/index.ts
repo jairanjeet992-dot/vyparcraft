@@ -239,6 +239,11 @@ app.post('/api/invoices', (req, res) => {
     place_of_supply,
     status,
     notes,
+    orig_invoice_no,
+    orig_invoice_date,
+    eway_bill_no,
+    meta_json,
+    round_off_enabled,
     items,
   } = req.body as {
     company_id: number;
@@ -249,6 +254,11 @@ app.post('/api/invoices', (req, res) => {
     place_of_supply: string;
     status?: 'draft' | 'posted' | 'paid';
     notes?: string;
+    orig_invoice_no?: string;
+    orig_invoice_date?: string;
+    eway_bill_no?: string;
+    meta_json?: string;
+    round_off_enabled?: boolean;
     items: InvoiceItemInput[];
   };
 
@@ -294,10 +304,16 @@ app.post('/api/invoices', (req, res) => {
     items,
   );
 
+  const addCharges = Math.max(0, Number(req.body.additional_charges || 0));
+  const rawTotal = calc.subtotal + calc.cgst_total + calc.sgst_total + calc.igst_total + calc.cess_total + addCharges;
+  const doRound = round_off_enabled !== false;
+  const finalGrandTotal = doRound ? Math.round(rawTotal) : Math.round(rawTotal * 100) / 100;
+  const finalRoundOff = Math.round((finalGrandTotal - rawTotal) * 100) / 100;
+
   const invRes = db
     .prepare(
-      `INSERT INTO invoices (company_id, invoice_no, doc_type, invoice_date, party_id, place_of_supply, is_interstate, subtotal, cgst_total, sgst_total, igst_total, cess_total, round_off, grand_total, status, notes)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO invoices (company_id, invoice_no, doc_type, invoice_date, party_id, place_of_supply, is_interstate, subtotal, cgst_total, sgst_total, igst_total, cess_total, round_off, additional_charges, grand_total, status, eway_bill_no, orig_invoice_no, orig_invoice_date, meta_json, notes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       company_id,
@@ -312,9 +328,14 @@ app.post('/api/invoices', (req, res) => {
       calc.sgst_total,
       calc.igst_total,
       calc.cess_total,
-      calc.round_off,
-      calc.grand_total,
+      finalRoundOff,
+      addCharges,
+      finalGrandTotal,
       status || 'posted',
+      eway_bill_no || null,
+      orig_invoice_no || '',
+      orig_invoice_date || '',
+      meta_json || '{}',
       notes || '',
     );
   const invId = Number(invRes.lastInsertRowid);
@@ -451,8 +472,8 @@ app.post('/api/invoices/:id/convert-return', (req, res) => {
   try {
     const info = db
       .prepare(
-        `INSERT INTO invoices (company_id, invoice_no, doc_type, invoice_date, party_id, place_of_supply, is_interstate, subtotal, cgst_total, sgst_total, igst_total, cess_total, round_off, grand_total, status, notes)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'posted', ?)`,
+        `INSERT INTO invoices (company_id, invoice_no, doc_type, invoice_date, party_id, place_of_supply, is_interstate, subtotal, cgst_total, sgst_total, igst_total, cess_total, round_off, grand_total, status, orig_invoice_no, orig_invoice_date, notes)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'posted', ?, ?, ?)`,
       )
       .run(
         orig.company_id,
@@ -469,6 +490,8 @@ app.post('/api/invoices/:id/convert-return', (req, res) => {
         orig.cess_total,
         orig.round_off,
         orig.grand_total,
+        orig.invoice_no,
+        orig.invoice_date,
         `Return against ${orig.invoice_no}`,
       );
     newId = Number(info.lastInsertRowid);
@@ -519,7 +542,7 @@ app.get('/api/gst-returns', (req, res) => {
   }
 
   const invoices = db
-    .prepare('SELECT * FROM invoices WHERE company_id = ? AND invoice_date LIKE ?')
+    .prepare("SELECT * FROM invoices WHERE company_id = ? AND invoice_date LIKE ? AND status != 'cancelled'")
     .all(companyId, `${period}%`) as unknown as Array<Invoice & { party?: Party; items: InvoiceItem[] }>;
 
   const getParty = db.prepare('SELECT * FROM parties WHERE id = ?');
@@ -531,7 +554,7 @@ app.get('/api/gst-returns', (req, res) => {
   }
 
   const allFyInvoices = db
-    .prepare('SELECT * FROM invoices WHERE company_id = ?')
+    .prepare("SELECT * FROM invoices WHERE company_id = ? AND status != 'cancelled'")
     .all(companyId) as unknown as Array<Invoice & { party?: Party; items: InvoiceItem[] }>;
   for (const inv of allFyInvoices) {
     inv.party = getParty.get(inv.party_id) as unknown as Party;
@@ -1200,12 +1223,13 @@ app.get('/api/reports/financial', (req, res) => {
 
   const saleLineRows = db
     .prepare(
-      `SELECT ii.hsn_sac, ii.qty, ii.taxable_value, ii.gst_rate, ii.cgst, ii.sgst, ii.igst, ii.cess, ii.line_total
+      `SELECT i.doc_type, ii.hsn_sac, ii.qty, ii.taxable_value, ii.gst_rate, ii.cgst, ii.sgst, ii.igst, ii.cess, ii.line_total
        FROM invoice_items ii
        JOIN invoices i ON i.id = ii.invoice_id
-       WHERE i.company_id = ? AND i.doc_type = 'sale' AND i.status != 'cancelled'`,
+       WHERE i.company_id = ? AND i.doc_type IN ('sale', 'credit_note') AND i.status != 'cancelled' AND i.status != 'draft'`,
     )
     .all(companyId) as Array<{
+      doc_type: 'sale' | 'credit_note';
       hsn_sac: string;
       qty: number;
       taxable_value: number;
@@ -1220,25 +1244,26 @@ app.get('/api/reports/financial', (req, res) => {
   const hsnReportMap = new Map<string, { hsn_sac: string; qty: number; taxable_value: number; cgst: number; sgst: number; igst: number; total_tax: number; total_value: number }>();
   const taxRateMap = new Map<number, { gst_rate: number; taxable_value: number; cgst: number; sgst: number; igst: number; total_tax: number }>();
   for (const ln of saleLineRows) {
+    const sign = ln.doc_type === 'credit_note' ? -1 : 1;
     const hsn = ln.hsn_sac || 'UNSPECIFIED';
     const hPrev = hsnReportMap.get(hsn) ?? { hsn_sac: hsn, qty: 0, taxable_value: 0, cgst: 0, sgst: 0, igst: 0, total_tax: 0, total_value: 0 };
     const lineTax = ln.cgst + ln.sgst + ln.igst + ln.cess;
-    hPrev.qty += ln.qty;
-    hPrev.taxable_value = Math.round((hPrev.taxable_value + ln.taxable_value) * 100) / 100;
-    hPrev.cgst = Math.round((hPrev.cgst + ln.cgst) * 100) / 100;
-    hPrev.sgst = Math.round((hPrev.sgst + ln.sgst) * 100) / 100;
-    hPrev.igst = Math.round((hPrev.igst + ln.igst) * 100) / 100;
-    hPrev.total_tax = Math.round((hPrev.total_tax + lineTax) * 100) / 100;
-    hPrev.total_value = Math.round((hPrev.total_value + ln.line_total) * 100) / 100;
+    hPrev.qty = Math.round((hPrev.qty + sign * ln.qty) * 100) / 100;
+    hPrev.taxable_value = Math.round((hPrev.taxable_value + sign * ln.taxable_value) * 100) / 100;
+    hPrev.cgst = Math.round((hPrev.cgst + sign * ln.cgst) * 100) / 100;
+    hPrev.sgst = Math.round((hPrev.sgst + sign * ln.sgst) * 100) / 100;
+    hPrev.igst = Math.round((hPrev.igst + sign * ln.igst) * 100) / 100;
+    hPrev.total_tax = Math.round((hPrev.total_tax + sign * lineTax) * 100) / 100;
+    hPrev.total_value = Math.round((hPrev.total_value + sign * ln.line_total) * 100) / 100;
     hsnReportMap.set(hsn, hPrev);
 
     const rate = Number(ln.gst_rate || 0);
     const rPrev = taxRateMap.get(rate) ?? { gst_rate: rate, taxable_value: 0, cgst: 0, sgst: 0, igst: 0, total_tax: 0 };
-    rPrev.taxable_value = Math.round((rPrev.taxable_value + ln.taxable_value) * 100) / 100;
-    rPrev.cgst = Math.round((rPrev.cgst + ln.cgst) * 100) / 100;
-    rPrev.sgst = Math.round((rPrev.sgst + ln.sgst) * 100) / 100;
-    rPrev.igst = Math.round((rPrev.igst + ln.igst) * 100) / 100;
-    rPrev.total_tax = Math.round((rPrev.total_tax + lineTax) * 100) / 100;
+    rPrev.taxable_value = Math.round((rPrev.taxable_value + sign * ln.taxable_value) * 100) / 100;
+    rPrev.cgst = Math.round((rPrev.cgst + sign * ln.cgst) * 100) / 100;
+    rPrev.sgst = Math.round((rPrev.sgst + sign * ln.sgst) * 100) / 100;
+    rPrev.igst = Math.round((rPrev.igst + sign * ln.igst) * 100) / 100;
+    rPrev.total_tax = Math.round((rPrev.total_tax + sign * lineTax) * 100) / 100;
     taxRateMap.set(rate, rPrev);
   }
   const hsnSummary = [...hsnReportMap.values()].sort((a, b) => b.total_value - a.total_value);
@@ -1608,7 +1633,7 @@ app.get('/api/ca/scrutiny', (req, res) => {
     return;
   }
   const invoices = db
-    .prepare('SELECT * FROM invoices WHERE company_id = ? AND invoice_date LIKE ?')
+    .prepare("SELECT * FROM invoices WHERE company_id = ? AND invoice_date LIKE ? AND status != 'cancelled'")
     .all(companyId, `${period}%`) as unknown as Array<Invoice & { party?: Party; items: InvoiceItem[] }>;
   const getParty = db.prepare('SELECT * FROM parties WHERE id = ?');
   const getLines = db.prepare('SELECT * FROM invoice_items WHERE invoice_id = ?');
@@ -1969,6 +1994,175 @@ app.post('/api/loyalty', (req, res) => {
     .prepare('INSERT INTO loyalty_txns (company_id, party_id, invoice_id, points_delta, reason) VALUES (?, ?, ?, ?, ?)')
     .run(company_id, party_id, invoice_id ?? null, Number(points_delta || 0), reason || 'Manual Adjustment');
   res.status(201).json(db.prepare('SELECT * FROM loyalty_txns WHERE id = ?').get(r.lastInsertRowid));
+});
+
+// Bulk Item Price / GST / Min-Stock Update
+app.post('/api/items/bulk-update', (req, res) => {
+  const { company_id, updates } = req.body as {
+    company_id: number;
+    updates: Array<{ id: number; sale_price: number; purchase_price: number; gst_rate: number; min_stock: number }>;
+  };
+  if (!company_id || !Array.isArray(updates)) {
+    res.status(400).json({ error: 'company_id and updates[] required' });
+    return;
+  }
+  const stmt = db.prepare(
+    'UPDATE items SET sale_price = ?, purchase_price = ?, gst_rate = ?, min_stock = ? WHERE id = ? AND company_id = ?',
+  );
+  let updated = 0;
+  db.exec('BEGIN');
+  try {
+    for (const u of updates) {
+      const r = stmt.run(Number(u.sale_price || 0), Number(u.purchase_price || 0), Number(u.gst_rate || 0), Number(u.min_stock || 0), Number(u.id), Number(company_id));
+      updated += Number(r.changes);
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+  logAudit(Number(company_id), 'BULK_UPDATE', 'item', null, `Bulk updated ${updated} items`);
+  res.json({ updated });
+});
+
+// Recurring Invoices
+app.get('/api/recurring', (req, res) => {
+  const companyId = Number(req.query.companyId);
+  const rows = db
+    .prepare(
+      `SELECT r.*, p.name as party_name, i.name as item_name, i.sale_price as item_rate
+       FROM recurring_invoices r
+       JOIN parties p ON p.id = r.party_id
+       JOIN items i ON i.id = r.item_id
+       WHERE r.company_id = ?
+       ORDER BY r.next_run_date ASC, r.id DESC`,
+    )
+    .all(companyId);
+  res.json(rows);
+});
+
+app.post('/api/recurring', (req, res) => {
+  const { company_id, title, party_id, item_id, qty, frequency, next_run_date } = req.body;
+  if (!company_id || !party_id || !item_id) {
+    res.status(400).json({ error: 'company_id, party_id, and item_id required' });
+    return;
+  }
+  const r = db
+    .prepare(
+      'INSERT INTO recurring_invoices (company_id, title, party_id, item_id, qty, frequency, next_run_date) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    )
+    .run(
+      company_id,
+      String(title || 'Recurring Sale').trim(),
+      party_id,
+      item_id,
+      Number(qty || 1),
+      frequency || 'monthly',
+      next_run_date || new Date().toISOString().slice(0, 10),
+    );
+  res.status(201).json(db.prepare('SELECT * FROM recurring_invoices WHERE id = ?').get(r.lastInsertRowid));
+});
+
+app.delete('/api/recurring/:id', (req, res) => {
+  db.prepare('DELETE FROM recurring_invoices WHERE id = ?').run(Number(req.params.id));
+  res.json({ ok: true });
+});
+
+app.post('/api/recurring/:id/generate', (req, res) => {
+  const recId = Number(req.params.id);
+  const rec = db.prepare('SELECT * FROM recurring_invoices WHERE id = ?').get(recId) as Record<string, unknown> | undefined;
+  if (!rec) {
+    res.status(404).json({ error: 'Recurring schedule not found' });
+    return;
+  }
+  const company = db.prepare('SELECT * FROM companies WHERE id = ?').get(Number(rec.company_id)) as unknown as Company;
+  const party = db.prepare('SELECT * FROM parties WHERE id = ?').get(Number(rec.party_id)) as unknown as Party;
+  const item = db.prepare('SELECT * FROM items WHERE id = ?').get(Number(rec.item_id)) as Record<string, unknown>;
+  const today = new Date().toISOString().slice(0, 10);
+  const lockErr = assertBooksUnlocked(company.id, today);
+  if (lockErr) {
+    res.status(403).json({ error: lockErr });
+    return;
+  }
+  const lineInputs: InvoiceItemInput[] = [
+    {
+      item_id: Number(item.id),
+      item_name: String(item.name),
+      hsn_sac: String(item.hsn_sac || '9983'),
+      qty: Number(rec.qty || 1),
+      rate: Number(item.sale_price || 0),
+      discount_pct: 0,
+      gst_rate: Number(item.gst_rate || 18),
+      cess_rate: 0,
+    },
+  ];
+  const calc = computeInvoiceTax(company.state_code, party.state_code || company.state_code, company.tax_regime, 'sale', lineInputs);
+  const invNo = `REC-${recId}-${Date.now().toString().slice(-5)}`;
+  const invRes = db
+    .prepare(
+      `INSERT INTO invoices (company_id, invoice_no, doc_type, invoice_date, party_id, place_of_supply, is_interstate, subtotal, cgst_total, sgst_total, igst_total, cess_total, round_off, grand_total, status, notes)
+       VALUES (?, ?, 'sale', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'posted', ?)`,
+    )
+    .run(
+      company.id,
+      invNo,
+      today,
+      party.id,
+      party.state_code || company.state_code,
+      calc.is_interstate ? 1 : 0,
+      calc.subtotal,
+      calc.cgst_total,
+      calc.sgst_total,
+      calc.igst_total,
+      calc.cess_total,
+      calc.round_off,
+      calc.grand_total,
+      `Auto-generated from ${String(rec.title)}`,
+    );
+  const invId = Number(invRes.lastInsertRowid);
+  const ln = calc.lines[0];
+  db.prepare(
+    `INSERT INTO invoice_items (invoice_id, item_id, item_name, hsn_sac, qty, rate, discount_pct, taxable_value, gst_rate, cgst, sgst, igst, line_total)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(invId, ln.item_id, ln.item_name, ln.hsn_sac, ln.qty, ln.rate, ln.discount_pct, ln.taxable_value, ln.gst_rate, ln.cgst, ln.sgst, ln.igst, ln.line_total);
+  db.prepare('UPDATE items SET stock_qty = MAX(0, stock_qty - ?) WHERE id = ?').run(ln.qty, Number(item.id));
+
+  // Advance next_run_date
+  const baseDate = new Date(`${String(rec.next_run_date || today)}T00:00:00Z`);
+  if (rec.frequency === 'weekly') baseDate.setUTCDate(baseDate.getUTCDate() + 7);
+  else if (rec.frequency === 'quarterly') baseDate.setUTCMonth(baseDate.getUTCMonth() + 3);
+  else baseDate.setUTCMonth(baseDate.getUTCMonth() + 1);
+  const nextRun = baseDate.toISOString().slice(0, 10);
+  db.prepare('UPDATE recurring_invoices SET last_run_date = ?, next_run_date = ? WHERE id = ?').run(today, nextRun, recId);
+  logAudit(company.id, 'CREATE', 'invoice', invId, `Generated recurring invoice ${invNo}`);
+
+  res.status(201).json({
+    invoice: db.prepare('SELECT * FROM invoices WHERE id = ?').get(invId),
+    next_run_date: nextRun,
+  });
+});
+
+app.post('/api/invoices/:id/cancel', (req, res) => {
+  const id = Number(req.params.id);
+  const inv = db.prepare('SELECT * FROM invoices WHERE id = ?').get(id) as unknown as Invoice | undefined;
+  if (!inv || inv.status === 'cancelled') {
+    res.status(400).json({ error: 'Invoice not found or already cancelled' });
+    return;
+  }
+  const lockErr = assertBooksUnlocked(inv.company_id, inv.invoice_date);
+  if (lockErr) {
+    res.status(403).json({ error: lockErr });
+    return;
+  }
+  db.prepare("UPDATE invoices SET status = 'cancelled' WHERE id = ?").run(id);
+  const lines = db.prepare('SELECT item_id, qty FROM invoice_items WHERE invoice_id = ?').all(id) as Array<{ item_id: number | null; qty: number }>;
+  const revFactor = inv.doc_type === 'sale' || inv.doc_type === 'debit_note' ? 1 : -1;
+  const upd = db.prepare('UPDATE items SET stock_qty = MAX(0, stock_qty + ?) WHERE id = ?');
+  for (const ln of lines) {
+    if (ln.item_id) upd.run(revFactor * ln.qty, ln.item_id);
+  }
+  logAudit(inv.company_id, 'CANCEL', 'invoice', id, `Cancelled invoice ${inv.invoice_no}`);
+  res.json({ ok: true });
 });
 
 export function startServer(port = 4000, host = '127.0.0.1') {

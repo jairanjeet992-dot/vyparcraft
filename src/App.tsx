@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Lock, Plus, RefreshCw, Search, Settings as SettingsIcon } from 'lucide-react';
+import { Bell, Lock, Plus, RefreshCw, Search, Settings as SettingsIcon } from 'lucide-react';
 import { api, setDisplayCurrency, type CurrencyCode } from './api';
 import { AuditView, SettingsView } from './components/AuditSettingsView';
 import { BankingView } from './components/BankingView';
@@ -57,7 +57,13 @@ export function App() {
   const [mfgOrders, setMfgOrders] = useState<ManufacturingOrder[]>([]);
   const [lang, setLang] = useState<'en' | 'hi'>('en');
   const [currency, setCurrency] = useState<CurrencyCode>('INR');
-  const [billingQuickLaunch, setBillingQuickLaunch] = useState<{ docType: 'sale' | 'purchase'; seq: number } | null>(null);
+  const [billingQuickLaunch, setBillingQuickLaunch] = useState<{ docType: 'sale' | 'purchase' | 'credit_note' | 'debit_note'; seq: number; openForm?: boolean; pos?: boolean } | null>(null);
+  const [estimateQuickLaunch, setEstimateQuickLaunch] = useState<{ kind: 'estimate' | 'proforma' | 'sale_order' | 'purchase_order' | 'delivery_challan'; seq: number; openForm?: boolean } | null>(null);
+  const [paymentsQuickLaunch, setPaymentsQuickLaunch] = useState<{ mode: 'payment_in' | 'payment_out' | 'expenses' | 'reminders'; seq: number; openForm?: boolean } | null>(null);
+  const [bankingQuickLaunch, setBankingQuickLaunch] = useState<{ tab: 'banks' | 'cash' | 'cheques' | 'loans'; seq: number; openForm?: boolean } | null>(null);
+  const [partiesQuickAddSeq, setPartiesQuickAddSeq] = useState<number>(0);
+  const [itemsQuickAddSeq, setItemsQuickAddSeq] = useState<number>(0);
+  const [activeSubKey, setActiveSubKey] = useState<string>('');
   const [period, setPeriod] = useState<string>('2026-12');
   const [quickSearch, setQuickSearch] = useState('');
   const [loading, setLoading] = useState(true);
@@ -66,6 +72,7 @@ export function App() {
   const [pinError, setPinError] = useState('');
   const [reportInitialTab, setReportInitialTab] = useState<string>('sale_invoices');
   const [bankingInitialTab, setBankingInitialTab] = useState<'banks' | 'cash' | 'cheques' | 'loans'>('banks');
+  const [showBell, setShowBell] = useState(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   setDisplayCurrency(currency);
@@ -125,7 +132,7 @@ export function App() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+      if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'f' || e.key.toLowerCase() === 'k')) {
         e.preventDefault();
         searchInputRef.current?.focus();
         searchInputRef.current?.select();
@@ -167,8 +174,27 @@ export function App() {
     <div className="min-h-screen flex bg-slate-50">
       <Sidebar
         activeTab={activeTab}
-        onSelectTab={(tab, subTab) => {
-          if (subTab) setBankingInitialTab(subTab);
+        activeSubKey={activeSubKey}
+        onSelectTab={(tab, subTab, isQuickAdd) => {
+          setActiveSubKey(subTab ? `${tab}:${subTab}` : '');
+          if (tab === 'banking' && subTab) {
+            setBankingInitialTab(subTab as 'banks' | 'cash' | 'cheques' | 'loans');
+            setBankingQuickLaunch({ tab: subTab as 'banks' | 'cash' | 'cheques' | 'loans', seq: Date.now(), openForm: Boolean(isQuickAdd) });
+          } else if (tab === 'billing') {
+            if (subTab === 'pos') {
+              setBillingQuickLaunch({ docType: 'sale', seq: Date.now(), pos: true });
+            } else if (subTab === 'sale' || subTab === 'purchase' || subTab === 'credit_note' || subTab === 'debit_note') {
+              setBillingQuickLaunch({ docType: subTab, seq: Date.now(), openForm: Boolean(isQuickAdd) });
+            }
+          } else if (tab === 'estimates' && subTab) {
+            setEstimateQuickLaunch({ kind: subTab as 'estimate' | 'proforma' | 'sale_order' | 'purchase_order' | 'delivery_challan', seq: Date.now(), openForm: Boolean(isQuickAdd) });
+          } else if (tab === 'payments' && subTab) {
+            setPaymentsQuickLaunch({ mode: subTab as 'payment_in' | 'payment_out' | 'expenses' | 'reminders', seq: Date.now(), openForm: Boolean(isQuickAdd) });
+          } else if (tab === 'parties' && isQuickAdd) {
+            setPartiesQuickAddSeq(Date.now());
+          } else if (tab === 'items' && isQuickAdd) {
+            setItemsQuickAddSeq(Date.now());
+          }
           setActiveTab(tab);
         }}
         companies={companies}
@@ -249,7 +275,7 @@ export function App() {
                 value={quickSearch}
                 onChange={(e) => setQuickSearch(e.target.value)}
                 placeholder="Search Transactions"
-                className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-full text-slate-700 placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-rose-500"
+                className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-full text-slate-700 placeholder:opacity-65 focus:outline-none focus:ring-1 focus:ring-rose-500"
               />
             </div>
           </div>
@@ -273,17 +299,22 @@ export function App() {
               <Plus className="w-3.5 h-3.5" /> {lang === 'hi' ? 'खरीद जोड़ें' : 'Add Purchase'}
             </button>
             <button
-              onClick={() => setActiveTab('payments')}
-              title="Record Payment / Expense"
+              onClick={() => {
+                setPaymentsQuickLaunch({ mode: 'payment_in', seq: Date.now(), openForm: true });
+                setActiveTab('payments');
+              }}
+              title="Record Payment-In"
               className="inline-flex items-center justify-center w-7 h-7 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-full text-xs font-semibold cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
             </button>
-            <select value={currency} onChange={(e) => setCurrency(e.target.value as CurrencyCode)} className="border border-slate-200 rounded-full px-2.5 py-1 text-xs bg-slate-50">
-              <option value="INR">INR ₹</option>
-              <option value="USD">USD $</option>
-              <option value="AED">AED</option>
-            </select>
+            {localStorage.getItem('vyparcraft_multi_ccy') !== 'false' && (
+              <select value={currency} onChange={(e) => setCurrency(e.target.value as CurrencyCode)} className="border border-slate-200 rounded-full px-2.5 py-1 text-xs bg-slate-50">
+                <option value="INR">INR ₹</option>
+                <option value="USD">USD $</option>
+                <option value="AED">AED</option>
+              </select>
+            )}
             <select value={lang} onChange={(e) => setLang(e.target.value as 'en' | 'hi')} className="border border-slate-200 rounded-full px-2.5 py-1 text-xs bg-slate-50">
               <option value="en">EN</option>
               <option value="hi">हिंदी</option>
@@ -301,6 +332,61 @@ export function App() {
                 <Lock className="w-3 h-3" /> Lock
               </button>
             )}
+            {(() => {
+              const unpaidCount = invoices.filter((i) => i.doc_type === 'sale' && i.status === 'posted').length;
+              const lowStockCount = items.filter((it) => it.stock_qty <= it.min_stock).length;
+              const pendingGst = (gstSummary?.gstr3b.total_net_payable ?? 0) > 0 ? 1 : 0;
+              const totalAlerts = unpaidCount + lowStockCount + pendingGst;
+              return (
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setShowBell((v) => !v)}
+                    title="Alerts: Overdue Invoices, Low Stock & GST Filings"
+                    className="relative p-1.5 rounded-full text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+                  >
+                    <Bell className="w-4 h-4" />
+                    {totalAlerts > 0 && (
+                      <span className="absolute -top-0.5 -right-0.5 min-w-4 h-4 px-1 rounded-full bg-rose-600 text-white text-[9px] font-bold flex items-center justify-center">
+                        {totalAlerts}
+                      </span>
+                    )}
+                  </button>
+                  {showBell && (
+                    <div className="absolute right-0 mt-2 w-72 bg-white rounded-xl border border-slate-200 shadow-lg z-50 p-3 space-y-2 text-xs">
+                      <div className="font-bold text-slate-900 border-b pb-1.5 flex items-center justify-between">
+                        <span>Action Alerts ({totalAlerts})</span>
+                        <button type="button" onClick={() => setShowBell(false)} className="text-slate-400 hover:text-slate-700">✕</button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => { setShowBell(false); setActiveTab('billing'); }}
+                        className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-50 flex justify-between"
+                      >
+                        <span>Unpaid / Overdue Sales</span>
+                        <strong className="text-rose-600">{unpaidCount}</strong>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => { setShowBell(false); setActiveTab('items'); }}
+                        className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-50 flex justify-between"
+                      >
+                        <span>Low Stock Items</span>
+                        <strong className="text-amber-600">{lowStockCount}</strong>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => { setShowBell(false); setActiveTab('returns'); }}
+                        className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-50 flex justify-between"
+                      >
+                        <span>GSTR-3B Net Payable</span>
+                        <strong className="text-blue-600">{pendingGst ? 'Due' : 'Nil'}</strong>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
             <button
               type="button"
               onClick={() => setActiveTab('settings')}
@@ -403,9 +489,11 @@ export function App() {
             parties={parties}
             items={items}
             invoices={invoices}
+            payments={payments}
             states={states}
             searchQuery={quickSearch}
             quickLaunch={billingQuickLaunch}
+            onOpenOcr={() => setActiveTab('inventory_adv')}
             onRefresh={() => loadAll(activeCompany.id, period)}
           />
         )}
@@ -416,6 +504,7 @@ export function App() {
             parties={parties}
             items={items}
             estimates={estimates}
+            quickLaunch={estimateQuickLaunch}
             onRefresh={() => loadAll(activeCompany.id, period)}
             onConverted={() => setActiveTab('billing')}
           />
@@ -428,6 +517,7 @@ export function App() {
             invoices={invoices}
             payments={payments}
             expenses={expenses}
+            quickLaunch={paymentsQuickLaunch}
             onRefresh={() => loadAll(activeCompany.id, period)}
           />
         )}
@@ -440,6 +530,7 @@ export function App() {
               loans={loans}
               cashInHand={finReports?.cash_flow.net_cash_flow ?? 0}
               initialTab={bankingInitialTab}
+              quickLaunch={bankingQuickLaunch}
               onRefresh={() => loadAll(activeCompany.id, period)}
             />
           )}
@@ -463,6 +554,8 @@ export function App() {
               parties={parties}
               payments={payments}
               expenses={expenses}
+              estimates={estimates}
+              loans={loans}
               gstSummary={gstSummary}
               initialTab={reportInitialTab}
               companyName={activeCompany.name}
@@ -480,11 +573,12 @@ export function App() {
             parties={parties}
             states={states}
             searchQuery={quickSearch}
+            quickAddSeq={partiesQuickAddSeq}
             onRefresh={() => loadAll(activeCompany.id, period)}
           />
         )}
         {activeTab === 'items' && (
-          <ItemsView key={activeCompany.id} company={activeCompany} items={items} searchQuery={quickSearch} onRefresh={() => loadAll(activeCompany.id, period)} />
+          <ItemsView key={activeCompany.id} company={activeCompany} items={items} searchQuery={quickSearch} quickAddSeq={itemsQuickAddSeq} onRefresh={() => loadAll(activeCompany.id, period)} />
         )}
         {activeTab === 'returns' && (
           <GstReturnsView

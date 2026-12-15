@@ -1,43 +1,110 @@
-# VyparCraft
+# VyparCraft — Open-Source GST Billing, Inventory & Tax Compliance Software (India)
 
-**VyparCraft** is an independent, offline-first open-source GST billing, inventory, accounting, and tax compliance application for Indian SMEs built with React, TypeScript, Tailwind CSS, Node.js (`node:sqlite`), and an optional hardened Electron desktop shell.
+[![CI](https://github.com/jairanjeet992-dot/vyparcraft/actions/workflows/ci.yml/badge.svg)](https://github.com/jairanjeet992-dot/vyparcraft/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6?logo=typescript&logoColor=white)](tsconfig.json)
+[![React 19](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](package.json)
+[![Offline SQLite](https://img.shields.io/badge/Database-Offline%20SQLite3-003B57?logo=sqlite&logoColor=white)](server/db.ts)
+[![Platform](https://img.shields.io/badge/Platform-Web%20%7C%20Windows%20Desktop%20(Electron)-slate)](electron/main.mjs)
 
----
+**VyparCraft** is an **open-source, offline-first alternative to Vyapar** and commercial Indian GST billing & accounting suites — built with **React 19, TypeScript, Tailwind CSS v4, Express 5, built-in Node SQLite (`node:sqlite`), and Electron**.
 
-## Key Features
-- **GST Billing & Notes:** Sale Invoices, Purchase Bills, Credit Notes, Debit Notes, automatic intra-state (`CGST + SGST`) vs. inter-state (`IGST`) split, and Composition Scheme support.
-- **E-Invoice & E-Way Bill (Offline Helper):** Deterministic IRN/Ack generation, E-Way Bill numbering (`>= ₹50,000`), and scannable QR SVG previews.
-- **Estimates & Proforma:** Create quotations/proforma invoices and convert them to Tax Invoices in one click.
-- **Payments, Expenses & Banking:** Payment-In/Out receipts, business expenses, party running-balance ledgers, bank accounts, cheque register (`pending`/`cleared`/`bounced`), and loan tracking.
-- **Inventory & Manufacturing:** HSN/SAC master, `-`/`+` stock adjustments, Batch/Serial/Expiry tracking, Godown Stock Transfers, Manufacturing/Job Work, 1D Barcode labels, and OCR Purchase Bill text extractor.
-- **GST Returns & Financial Reports:** GSTR-1 (+ HSN Table 12), GSTR-3B, GSTR-2B ITC & Reconciliation, Profit & Loss, Balance Sheet, balanced Trial Balance, Day Book, Cash Flow, Sale Aging, Bill-wise P&L (real COGS), TDS/TCS, and Schedule H1.
-- **Printing & Exports:** A4 Tax Invoice + Thermal 80mm/58mm POS receipt print views, Tally XML voucher export, formula-safe Excel CSV export, and WhatsApp share links.
-- **CA Practice & Automation Suite:** Multi-client GSTIN filing status tracker (`GSTR-1`, `GSTR-3B`, `2B Recon`), client document collection checklist with WhatsApp reminders, 7-point GST Pre-Filing Scrutiny (`0–100` Health Score), Bank Statement CSV Auto-Categorizer & Bulk Push, Bulk CSV Voucher Importer, and offline-first Smart Tax Assistant.
-- **Governance & Security:** Staff roles (`Admin`, `Biller`, `Accountant`), Financial-Year Close-Book Lock, Audit Trail, loopback-only (`127.0.0.1`) API server, and sandboxed Electron shell (`contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`).
+Designed for Indian SMEs, wholesalers, retailers, pharmacies, freelancers, and **Chartered Accountants (TaxOne / CA Practice Suite)** — with **zero subscription fees, zero phone/OTP wall, and 100% local data ownership** (`vyparcraft.db`).
 
 ---
 
-## Tech Stack
-- **Frontend:** React 19, TypeScript, Vite, Tailwind CSS v4, Lucide Icons
-- **Backend:** Express 5 + Node.js built-in `node:sqlite` (`vyparcraft.db`)
-- **Desktop Wrapper (Optional):** Electron (`electron/main.mjs`, `electron/preload.mjs`, `electron/fuses.json`)
+## Why VyparCraft? (Free & Open-Source Vyapar Alternative)
+
+| Capability | VyparCraft (Open Source) | Typical Paid Desktop/Cloud Tools |
+|---|---|---|
+| **Price & Ownership** | **Free forever (MIT License)** — Local SQLite DB | ₹2,599–₹67,500/year or one-time lock-in |
+| **Offline-First & Privacy** | 100% local (`127.0.0.1` + SQLite WAL) | Cloud sync / phone + OTP required |
+| **GST Invoices** | Sale, Purchase, Credit Note, Debit Note, POS (`CGST/SGST/UTGST/IGST`, Composition) | Extra paid tiers for multi-firm/themes |
+| **Credit / Debit Note Matching** | Dedicated **Original Invoice/Bill Ref No. & Date** + 1-click Return conversion | Often manual |
+| **GSTR-1 Pre-Filing Errors Bar** | Live checks (`Business`, `Item`, `Party`, `Invoice`) + **Summary & Transaction View** | Basic or CSV-only on base tiers |
+| **GSTR-1 / 2B / 3B / 4 / 9** | Full JSON Export, **GSTR-2B 4-way Reconciliation**, HSN Table 12 CSV, Tally XML | GSTR-2B recon & JSON locked to premium plans |
+| **Bill OCR & Bank PDF Import** | Built-in **Purchase Bill OCR (PDF/Image/Text)** & **Bank Statement PDF/CSV Auto-Categorizer** | Add-on paid modules |
+| **TDS / TCS & Income Tax** | Sec `194C/194J/206C(1H)` + **ITR-4 (44AD/44ADA) Old vs New + 234B/C** estimator | External / CA add-on |
+| **Post-Save Print Studio** | Instant preview with **Classic / Tally / Landscape** & **80mm/58mm Thermal** receipts, UPI/IRN QR, Signatory & Watermark | Limited to 2–3 templates on paid tiers |
+| **Settings-to-Form Wiring** | **11 Settings Tabs** live-controlling Invoice columns (`MRP`, `Batch`, `Exp/Mfg`, `Serial`, `Free Qty`, `RCM`, `TCS/TDS`) | Fixed forms |
+
+---
+
+## Core Modules & Features
+
+### 1. Billing, POS & Returns
+- **Sale & Purchase Invoices**: Intra-state (`CGST + SGST/UTGST`), Inter-state (`IGST`), Composition Scheme, With/Without-Tax rates, Additional Charges, Round-off toggle, and `Credit / Cash` payment toggle.
+- **Credit Notes (Sale Return) & Debit Notes (Purchase Return)**: Dedicated **Quick Pick Original Invoice/Bill**, `Return Ref No.`, and `Original Date` inputs for GSTR-1 Table 9A/9B accuracy + 1-click conversion from any invoice.
+- **Parallel Draft Tabs & Thermal POS**: Multi-tab billing drafts + dedicated **VyparCraft POS** catalog checkout printing 80mm/58mm thermal receipts with scannable **UPI / E-Invoice IRN QR codes**.
+- **Estimates, Proforma, Orders & Challans**: Manage Quotations, Proforma Invoices, Sale Orders, Purchase Orders, and Delivery Challans with 1-click conversion to Tax Invoices.
+- **Recurring Invoices**: Automated Weekly / Monthly / Quarterly recurring bill scheduler.
+
+### 2. GST Compliance, Scrutiny & E-Way / IRN
+- **GSTR-1 (`Summary View` & `Transaction View`)**: Live **`GSTR Errors`** validation strip (`Business`, `Item`, `Party`, `Invoice`), full tables (`B2B 4A`, `B2C(L) 5A/5B`, `B2C(S) 7` net of CN, `CDNR 9A`, `CDNUR 9B`, `Export 6`, `Nil/Exempt 8`, `Table 12 HSN`), and one-click JSON / HSN CSV / Tally XML export.
+- **GSTR-2B Reconciliation**: Upload portal GSTR-2B JSON to detect `Matched`, `Mismatch`, `Missing in Books`, and `Missing in 2B` supplier bills.
+- **GSTR-3B, GSTR-4 & GSTR-9**: Auto-computed net tax liability, eligible ITC, composition turnover calculator, and annual GSTR-9 summary.
+- **Offline E-Invoice & E-Way Bill Helper**: Deterministic SHA-256 IRN/Ack generator and E-Way Bill numbering for invoices `>= ₹50,000`.
+
+### 3. Inventory, OCR & Godowns
+- **Item Master & Pricing**: HSN/SAC GST rate auto-suggester, Bulk Price/Stock editor, 1D Barcode label generator, and Stop-Sale-on-Negative-Stock protection.
+- **Advanced Inventory**: **Batch No., Serial/IMEI, Expiry Date**, **Godown Stock Transfers**, and **Manufacturing / BOM Consumption Orders**.
+- **Offline Purchase Bill OCR**: Parse raw bill text, PDF streams (`FlateDecode`), or uploaded bill images into draft Purchase Bills without sending documents to external servers.
+
+### 4. Cash, Bank & TaxOne CA Practice Suite
+- **Banking & Credit**: Bank Accounts, Cash-in-Hand adjustments, Cheques (`Pending / Cleared / Bounced`), and Loan EMI tracking.
+- **Bank Statement Parser & Ledger Rules**: Upload Bank Statement PDF or CSV with keyword-based **Ledger Rules** to auto-categorize and bulk-push receipts/expenses.
+- **CA Practice Dashboard**: Track multi-client GSTIN filing statuses (`Pending / Prepared / Filed`), run **7-point GST Scrutiny Health Score (0–100)**, bulk import vouchers via CSV, and query the offline **Smart Tax Assistant & ITR-4 Estimator**.
+
+### 5. Post-Save Print Studio & 11 Live Settings Tabs
+- **11 Settings Sections**: `GENERAL`, `TRANSACTION`, `PRINT`, `TAXES & GST`, `TRANSACTION MESSAGE`, `PARTY` (`Loyalty Points`, `Credit Limit`, `Shipping Address`, `4 Custom Fields`), `ITEM` (`MRP`, `Batch`, `Exp/Mfg Date`, `Serial`, `Qty Decimals`, `Low Stock`), `SERVICE REMINDERS`, `ACCOUNTING` (`Close-Book Lock`, `Passcode PIN`, `GSTR-1 Errors Toggle`, `Full JSON Backup & Restore`), `MULTI CURRENCY` (`INR / USD / AED`), `MULTI FIRM & STAFF`.
+
+---
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+|---|---|
+| `Ctrl + F` / `Ctrl + K` | Focus **Open Anything** search bar |
+| `Alt + S` | Quick launch **Add Sale** |
+| `Alt + P` | Quick launch **Add Purchase** |
+| `Alt + R` | Open **Reports** |
+| `Alt + D` | Return to **Home Dashboard** |
 
 ---
 
 ## Getting Started
 
+### Prerequisites
+- **Node.js 22.13+** (required for built-in `node:sqlite` and `--experimental-strip-types`)
+
+### Install & Run Locally
+
 ```bash
+git clone https://github.com/jairanjeet992-dot/vyparcraft.git
+cd vyparcraft
 npm install
 npm run dev
 ```
 
-- API server runs on `http://127.0.0.1:4000`
-- Web UI runs on `http://localhost:5173`
+- **Backend API (SQLite + Express 5):** `http://127.0.0.1:4000`
+- **Frontend Web App (Vite):** `http://localhost:5173`
 
-### Scripts
-- `npm run typecheck` — TypeScript strict check
-- `npm test` — GST engine unit tests (`node --test`)
-- `npm run build` — Production Vite bundle
+### Verification & Build Scripts
+
+```bash
+npm run typecheck   # TypeScript strict type checking (noEmit)
+npm test            # GST engine, OCR engine, CA automation & full API E2E suite
+npm run build       # Production frontend bundle (dist/)
+```
+
+---
+
+## Tech Stack & Architecture
+
+- **Frontend:** React 19, TypeScript (strict), Tailwind CSS v4, Lucide Icons, deterministic QR/Barcode SVG generator
+- **Backend:** Express 5, Node.js `node:sqlite` with WAL mode & automatic schema migrations (`server/db.ts`, `server/gstEngine.ts`, `server/caAutomation.ts`, `server/ocrEngine.ts`)
+- **Desktop Wrapper:** Hardened Electron shell (`electron/main.mjs`, `electron/preload.mjs`, `electron/fuses.json`) with `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, native PDF export, and startup launch option
+- **Security Practices:** Loopback-bound (`127.0.0.1`) API server, formula-injection-safe CSV exports (`csvCell`), financial-year close-book lock enforcement, and append-only `audit_trails`
 
 ---
 

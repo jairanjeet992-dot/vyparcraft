@@ -10,15 +10,20 @@ interface BankingViewProps {
   loans: LoanAccount[];
   cashInHand: number;
   initialTab?: 'banks' | 'statement' | 'cash' | 'cheques' | 'loans';
+  quickLaunch?: { tab: 'banks' | 'cash' | 'cheques' | 'loans'; seq: number; openForm?: boolean } | null;
   onRefresh: () => Promise<void>;
 }
 
-export function BankingView({ company, banks, cheques, loans, cashInHand, initialTab, onRefresh }: BankingViewProps) {
+export function BankingView({ company, banks, cheques, loans, cashInHand, initialTab, quickLaunch, onRefresh }: BankingViewProps) {
   const [tab, setTab] = useState<'banks' | 'statement' | 'cash' | 'cheques' | 'loans'>(initialTab || 'banks');
 
   useEffect(() => {
     if (initialTab) setTab(initialTab);
   }, [initialTab]);
+
+  useEffect(() => {
+    if (quickLaunch) setTab(quickLaunch.tab);
+  }, [quickLaunch]);
   const [selectedBankId, setSelectedBankId] = useState<number>(banks[0]?.id ?? 0);
   const [payments, setPayments] = useState<Payment[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);

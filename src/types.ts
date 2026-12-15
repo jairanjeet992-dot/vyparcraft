@@ -417,14 +417,46 @@ export interface Invoice {
   igst_total: number;
   cess_total: number;
   round_off: number;
+  additional_charges?: number;
   grand_total: number;
   status: InvoiceStatus;
   irn: string | null;
   ack_no: string | null;
   eway_bill_no: string | null;
+  orig_invoice_no?: string;
+  orig_invoice_date?: string;
+  meta_json?: string;
   notes: string;
   created_at: string;
   items?: InvoiceItem[];
+}
+
+export interface GstrValidationIssue {
+  category: 'business' | 'item' | 'party' | 'invoice';
+  doc_no: string;
+  entity_name: string;
+  message: string;
+  fix_hint: string;
+}
+
+export interface Gstr1TransactionRow {
+  id: number;
+  section: 'B2B' | 'B2C(L)' | 'B2C(S)' | 'CDNR' | 'CDNUR' | 'Export' | 'Nil';
+  doc_type: DocType;
+  invoice_no: string;
+  invoice_date: string;
+  party_name: string;
+  party_gstin: string;
+  place_of_supply: string;
+  orig_invoice_no?: string;
+  orig_invoice_date?: string;
+  taxable_value: number;
+  cgst: number;
+  sgst: number;
+  igst: number;
+  cess: number;
+  total_tax: number;
+  grand_total: number;
 }
 
 export interface AuditTrail {
@@ -444,12 +476,33 @@ export interface GstReturnSummary {
     b2b_count: number;
     b2b_taxable: number;
     b2b_tax: number;
+    b2cl_count?: number;
+    b2cl_taxable?: number;
+    b2cl_tax?: number;
     b2c_count: number;
     b2c_taxable: number;
     b2c_tax: number;
     cdnr_count: number;
     cdnr_taxable: number;
     cdnr_tax: number;
+    cdnur_count?: number;
+    cdnur_taxable?: number;
+    cdnur_tax?: number;
+    export_count?: number;
+    export_taxable?: number;
+    export_tax?: number;
+    nil_count?: number;
+    nil_taxable?: number;
+    advance_received?: number;
+    advance_adjusted?: number;
+    transactions?: Gstr1TransactionRow[];
+    errors?: {
+      business: GstrValidationIssue[];
+      item: GstrValidationIssue[];
+      party: GstrValidationIssue[];
+      invoice: GstrValidationIssue[];
+      total: number;
+    };
     hsn_summary: Array<{
       hsn_sac: string;
       qty: number;
@@ -499,4 +552,21 @@ export interface GstReturnSummary {
     invoice_count: number;
     credit_note_count: number;
   };
+}
+
+export interface RecurringInvoice {
+  id: number;
+  company_id: number;
+  title: string;
+  party_id: number;
+  party_name?: string;
+  item_id: number;
+  item_name?: string;
+  item_rate?: number;
+  qty: number;
+  frequency: 'weekly' | 'monthly' | 'quarterly';
+  next_run_date: string;
+  last_run_date: string;
+  active: number;
+  created_at: string;
 }

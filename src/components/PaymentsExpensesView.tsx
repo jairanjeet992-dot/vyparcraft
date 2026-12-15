@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ArrowDownLeft, ArrowUpRight, BellRing, Gift, MessageSquare, Plus, Trash2, Wallet } from 'lucide-react';
+import { ArrowDownLeft, ArrowUpRight, BellRing, Gift, MessageSquare, Plus, Printer, Trash2, Wallet, X } from 'lucide-react';
 import { api, formatINR } from '../api';
+import { computePartyAdvanceCredit } from '../utils/appPrefs';
 import type {
   Company,
   Expense,
@@ -22,6 +23,7 @@ interface PaymentsExpensesViewProps {
   invoices: Invoice[];
   payments: Payment[];
   expenses: Expense[];
+  quickLaunch?: { mode: 'payment_in' | 'payment_out' | 'expenses' | 'reminders'; seq: number; openForm?: boolean } | null;
   onRefresh: () => Promise<void>;
 }
 
@@ -31,9 +33,11 @@ export function PaymentsExpensesView({
   invoices,
   payments,
   expenses,
+  quickLaunch,
   onRefresh,
 }: PaymentsExpensesViewProps) {
   const [tab, setTab] = useState<'payments' | 'expenses' | 'income' | 'assets' | 'reminders' | 'loyalty'>('payments');
+  const [printPayment, setPrintPayment] = useState<Payment | null>(null);
   const [otherIncomes, setOtherIncomes] = useState<OtherIncome[]>([]);
   const [fixedAssets, setFixedAssets] = useState<FixedAsset[]>([]);
   const [reminders, setReminders] = useState<ServiceReminder[]>([]);
@@ -41,7 +45,10 @@ export function PaymentsExpensesView({
   const [loyaltyTxns, setLoyaltyTxns] = useState<LoyaltyTxn[]>([]);
   const [remPartyId, setRemPartyId] = useState<number>(parties[0]?.id ?? 0);
   const [remServiceName, setRemServiceName] = useState('');
-  const [remDueDate, setRemDueDate] = useState(new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10));
+  const [remDueDate, setRemDueDate] = useState(() => {
+    const days = Math.max(1, Number(localStorage.getItem('vyparcraft_srv_days') || 7));
+    return new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
+  });
   const [remNotes, setRemNotes] = useState('');
   const [loyPartyId, setLoyPartyId] = useState<number>(parties[0]?.id ?? 0);
   const [loyKind, setLoyKind] = useState<'earn' | 'redeem'>('earn');
@@ -72,6 +79,21 @@ export function PaymentsExpensesView({
   useEffect(() => {
     void loadExtras();
   }, [loadExtras]);
+
+  useEffect(() => {
+    if (!quickLaunch) return;
+    if (quickLaunch.mode === 'payment_in') {
+      setTab('payments');
+      setPayType('in');
+    } else if (quickLaunch.mode === 'payment_out') {
+      setTab('payments');
+      setPayType('out');
+    } else if (quickLaunch.mode === 'expenses') {
+      setTab('expenses');
+    } else if (quickLaunch.mode === 'reminders') {
+      setTab('reminders');
+    }
+  }, [quickLaunch]);
   const [payType, setPayType] = useState<PaymentType>('in');
   const [partyId, setPartyId] = useState<number>(parties[0]?.id ?? 0);
   const [invoiceId, setInvoiceId] = useState<string>('');
@@ -175,12 +197,14 @@ export function PaymentsExpensesView({
         >
           Service Reminders ({reminders.filter((r) => r.status === 'pending').length})
         </button>
-        <button
-          onClick={() => setTab('loyalty')}
-          className={`px-4 py-2 text-sm font-medium border-b-2 ${tab === 'loyalty' ? 'border-rose-600 text-rose-600' : 'border-transparent text-slate-500'}`}
-        >
-          Loyalty Points
-        </button>
+        {localStorage.getItem('vyparcraft_party_loyalty') !== 'false' && (
+          <button
+            onClick={() => setTab('loyalty')}
+            className={`px-4 py-2 text-sm font-medium border-b-2 ${tab === 'loyalty' ? 'border-rose-600 text-rose-600' : 'border-transparent text-slate-500'}`}
+          >
+            Loyalty Points
+          </button>
+        )}
       </div>
 
       {tab === 'payments' ? (
@@ -200,6 +224,10 @@ export function PaymentsExpensesView({
                   <option key={p.id} value={p.id}>{p.name}</option>
                 ))}
               </select>
+              {(() => {
+                const adv = computePartyAdvanceCredit(partyId || parties[0]?.id || 0, invoices, payments);
+                return adv > 0 ? <p className="text-[10px] text-emerald-700 font-semibold mt-0.5">Advance Credit: {formatINR(adv)}</p> : null;
+              })()}
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-600 mb-1">Link Invoice (Opt.)</label>
@@ -237,6 +265,7 @@ export function PaymentsExpensesView({
                   <th className="px-4 py-3">Party</th>
                   <th className="px-4 py-3">Mode</th>
                   <th className="px-4 py-3 text-right">Amount</th>
+                  <th className="px-4 py-3 text-right">Receipt</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -255,10 +284,19 @@ export function PaymentsExpensesView({
                     <td className="px-4 py-3">{p.party_name}</td>
                     <td className="px-4 py-3 uppercase text-xs text-slate-500">{p.mode}</td>
                     <td className="px-4 py-3 text-right font-semibold">{formatINR(p.amount)}</td>
+                    <td className="px-4 py-3 text-right">
+                      <button
+                        type="button"
+                        onClick={() => setPrintPayment(p)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer"
+                      >
+                        <Printer className="w-3.5 h-3.5" /> Receipt
+                      </button>
+                    </td>
                   </tr>
                 ))}
                 {payments.length === 0 && (
-                  <tr><td colSpan={5} className="px-4 py-6 text-center text-slate-400">No payments recorded yet.</td></tr>
+                  <tr><td colSpan={6} className="px-4 py-6 text-center text-slate-400">No payments recorded yet.</td></tr>
                 )}
               </tbody>
             </table>
@@ -513,7 +551,11 @@ export function PaymentsExpensesView({
                       <button
                         onClick={() => {
                           const phone = (r.party_phone || '').replace(/\D/g, '');
-                          const msg = `Hi ${r.party_name || ''}, reminder for ${r.item_name} due on ${r.due_date}.`;
+                          const tpl = localStorage.getItem('vyparcraft_srv_msg') || 'Hi {party}, reminder for {service} due on {due_date}.';
+                          const msg = tpl
+                            .replace(/\{party\}/g, r.party_name || 'Customer')
+                            .replace(/\{service\}/g, r.item_name)
+                            .replace(/\{due_date\}/g, r.due_date);
                           window.open(`https://wa.me/${phone.length === 10 ? `91${phone}` : phone}?text=${encodeURIComponent(msg)}`, '_blank', 'noopener,noreferrer');
                           void api.updateServiceReminderStatus(r.id, 'sent').then(loadExtras);
                         }}
@@ -607,6 +649,48 @@ export function PaymentsExpensesView({
                 </tbody>
               </table>
             </div>
+          </div>
+        </div>
+      )}
+
+      {printPayment && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
+          <div className="bg-white rounded-xl max-w-md w-full p-6 shadow-xl space-y-4">
+            <div className="no-print flex items-center justify-between border-b pb-2">
+              <h3 className="font-semibold text-sm text-slate-800">Payment Receipt Voucher</h3>
+              <button type="button" onClick={() => setPrintPayment(null)} className="text-slate-400 hover:text-slate-600">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="border border-slate-200 rounded-lg p-5 space-y-3 text-sm">
+              <div className="flex justify-between items-start border-b pb-3">
+                <div>
+                  <p className="font-bold text-slate-900">{company.name}</p>
+                  <p className="text-xs text-slate-500">GSTIN: {company.gstin || 'Unregistered'}</p>
+                </div>
+                <span className="px-2 py-0.5 rounded bg-slate-900 text-white text-[10px] font-bold uppercase">
+                  {printPayment.payment_type === 'in' ? 'Receipt Voucher' : 'Payment Voucher'}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                <div><span className="text-slate-500">Voucher No:</span> <strong>{printPayment.payment_no}</strong></div>
+                <div className="text-right"><span className="text-slate-500">Date:</span> <strong>{printPayment.payment_date}</strong></div>
+                <div><span className="text-slate-500">Party:</span> <strong>{printPayment.party_name}</strong></div>
+                <div className="text-right"><span className="text-slate-500">Mode:</span> <strong className="uppercase">{printPayment.mode}</strong></div>
+              </div>
+              <div className="bg-slate-50 rounded-lg p-3 flex justify-between items-center border border-slate-200">
+                <span className="text-xs font-semibold text-slate-600">Amount {printPayment.payment_type === 'in' ? 'Received' : 'Paid'}</span>
+                <span className="text-lg font-bold text-slate-900">{formatINR(printPayment.amount)}</span>
+              </div>
+              {printPayment.reference_no && <p className="text-xs text-slate-500">Ref: {printPayment.reference_no}</p>}
+            </div>
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="no-print w-full bg-slate-900 hover:bg-slate-800 text-white py-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <Printer className="w-4 h-4" /> Print Receipt
+            </button>
           </div>
         </div>
       )}

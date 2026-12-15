@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import type { Company, Invoice, InvoiceItem, InvoiceItemInput, Party } from '../src/types.ts';
+import type { Company, Gstr1TransactionRow, GstrValidationIssue, Invoice, InvoiceItem, InvoiceItemInput, Party } from '../src/types.ts';
 
 export const INDIAN_STATES: Array<{ code: string; name: string }> = [
   { code: '01', name: 'Jammu & Kashmir' },
@@ -16,14 +16,25 @@ export const INDIAN_STATES: Array<{ code: string; name: string }> = [
   { code: '21', name: 'Odisha' },
   { code: '23', name: 'Madhya Pradesh' },
   { code: '24', name: 'Gujarat' },
+  { code: '26', name: 'Dadra & Nagar Haveli and Daman & Diu' },
   { code: '27', name: 'Maharashtra' },
   { code: '29', name: 'Karnataka' },
   { code: '30', name: 'Goa' },
+  { code: '31', name: 'Lakshadweep' },
   { code: '32', name: 'Kerala' },
   { code: '33', name: 'Tamil Nadu' },
+  { code: '34', name: 'Puducherry' },
+  { code: '35', name: 'Andaman & Nicobar Islands' },
   { code: '36', name: 'Telangana' },
   { code: '37', name: 'Andhra Pradesh' },
+  { code: '38', name: 'Ladakh' },
 ];
+
+export const UTGST_STATE_CODES = new Set(['04', '26', '31', '35', '38']);
+
+export function isUtgstSupply(companyStateCode: string, placeOfSupplyCode: string): boolean {
+  return companyStateCode === placeOfSupplyCode && UTGST_STATE_CODES.has(companyStateCode);
+}
 
 export function round2(n: number): number {
   return Math.round((n + Number.EPSILON) * 100) / 100;
@@ -53,6 +64,7 @@ export interface ComputedLine {
 
 export interface ComputedInvoiceTotals {
   is_interstate: boolean;
+  is_utgst: boolean;
   lines: ComputedLine[];
   subtotal: number;
   cgst_total: number;
@@ -77,6 +89,7 @@ export function computeInvoiceTax(
   items: InvoiceItemInput[],
 ): ComputedInvoiceTotals {
   const isInterstate = companyStateCode !== placeOfSupplyCode;
+  const isUtgst = isUtgstSupply(companyStateCode, placeOfSupplyCode);
   const chargeZeroGst = taxRegime === 'composition' && (docType === 'sale' || docType === 'credit_note');
 
   let subtotal = 0;
@@ -129,6 +142,7 @@ export function computeInvoiceTax(
 
   return {
     is_interstate: isInterstate,
+    is_utgst: isUtgst,
     lines,
     subtotal,
     cgst_total: cgstTotal,
@@ -166,32 +180,216 @@ export function buildGstReturnSummary(
   let b2bCount = 0;
   let b2bTaxable = 0;
   let b2bTax = 0;
+  let b2clCount = 0;
+  let b2clTaxable = 0;
+  let b2clTax = 0;
   let b2cCount = 0;
   let b2cTaxable = 0;
   let b2cTax = 0;
+  let exportCount = 0;
+  let exportTaxable = 0;
+  let exportTax = 0;
+  let nilCount = 0;
+  let nilTaxable = 0;
+
+  const transactions: Gstr1TransactionRow[] = [];
 
   for (const inv of sales) {
     const tax = round2(inv.cgst_total + inv.sgst_total + inv.igst_total + inv.cess_total);
-    if (inv.party?.gstin && isValidGstin(inv.party.gstin)) {
+    const hasValidGstin = Boolean(inv.party?.gstin && isValidGstin(inv.party.gstin));
+    let section: Gstr1TransactionRow['section'] = 'B2C(S)';
+
+    if (inv.party?.gst_treatment === 'sez') {
+      section = 'Export';
+      exportCount++;
+      exportTaxable = round2(exportTaxable + inv.subtotal);
+      exportTax = round2(exportTax + tax);
+    } else if (hasValidGstin) {
+      section = 'B2B';
       b2bCount++;
       b2bTaxable = round2(b2bTaxable + inv.subtotal);
       b2bTax = round2(b2bTax + tax);
+    } else if (tax === 0 && inv.subtotal > 0 && company.tax_regime === 'regular') {
+      section = 'Nil';
+      nilCount++;
+      nilTaxable = round2(nilTaxable + inv.subtotal);
+    } else if (inv.is_interstate === 1 && inv.grand_total > 250000) {
+      section = 'B2C(L)';
+      b2clCount++;
+      b2clTaxable = round2(b2clTaxable + inv.subtotal);
+      b2clTax = round2(b2clTax + tax);
     } else {
+      section = 'B2C(S)';
       b2cCount++;
       b2cTaxable = round2(b2cTaxable + inv.subtotal);
       b2cTax = round2(b2cTax + tax);
     }
+
+    transactions.push({
+      id: inv.id,
+      section,
+      doc_type: inv.doc_type,
+      invoice_no: inv.invoice_no,
+      invoice_date: inv.invoice_date,
+      party_name: inv.party?.name || inv.party_name || 'Walk-in',
+      party_gstin: inv.party?.gstin || 'Unregistered',
+      place_of_supply: inv.place_of_supply,
+      taxable_value: inv.subtotal,
+      cgst: inv.cgst_total,
+      sgst: inv.sgst_total,
+      igst: inv.igst_total,
+      cess: inv.cess_total,
+      total_tax: tax,
+      grand_total: inv.grand_total,
+    });
   }
 
   let cdnrCount = 0;
   let cdnrTaxable = 0;
   let cdnrTax = 0;
+  let cdnurCount = 0;
+  let cdnurTaxable = 0;
+  let cdnurTax = 0;
   for (const cn of creditNotes) {
-    if (cn.party?.gstin && isValidGstin(cn.party.gstin)) {
+    const tax = round2(cn.cgst_total + cn.sgst_total + cn.igst_total + cn.cess_total);
+    const hasValidGstin = Boolean(cn.party?.gstin && isValidGstin(cn.party.gstin));
+    let section: Gstr1TransactionRow['section'] = 'B2C(S)';
+
+    if (hasValidGstin) {
+      section = 'CDNR';
       cdnrCount++;
       cdnrTaxable = round2(cdnrTaxable + cn.subtotal);
-      cdnrTax = round2(cdnrTax + cn.cgst_total + cn.sgst_total + cn.igst_total + cn.cess_total);
+      cdnrTax = round2(cdnrTax + tax);
+    } else if (cn.is_interstate === 1 && cn.grand_total > 250000) {
+      section = 'CDNUR';
+      cdnurCount++;
+      cdnurTaxable = round2(cdnurTaxable + cn.subtotal);
+      cdnurTax = round2(cdnurTax + tax);
+    } else {
+      // Unregistered small credit notes net against B2C (S) Table 7 in GSTR-1
+      section = 'B2C(S)';
+      b2cTaxable = round2(b2cTaxable - cn.subtotal);
+      b2cTax = round2(b2cTax - tax);
     }
+
+    transactions.push({
+      id: cn.id,
+      section,
+      doc_type: cn.doc_type,
+      invoice_no: cn.invoice_no,
+      invoice_date: cn.invoice_date,
+      party_name: cn.party?.name || cn.party_name || 'Walk-in',
+      party_gstin: cn.party?.gstin || 'Unregistered',
+      place_of_supply: cn.place_of_supply,
+      orig_invoice_no: cn.orig_invoice_no || '',
+      orig_invoice_date: cn.orig_invoice_date || '',
+      taxable_value: section === 'B2C(S)' ? -cn.subtotal : cn.subtotal,
+      cgst: section === 'B2C(S)' ? -cn.cgst_total : cn.cgst_total,
+      sgst: section === 'B2C(S)' ? -cn.sgst_total : cn.sgst_total,
+      igst: section === 'B2C(S)' ? -cn.igst_total : cn.igst_total,
+      cess: section === 'B2C(S)' ? -cn.cess_total : cn.cess_total,
+      total_tax: section === 'B2C(S)' ? -tax : tax,
+      grand_total: section === 'B2C(S)' ? -cn.grand_total : cn.grand_total,
+    });
+  }
+
+  // VyaparApp-style GSTR-1 Pre-Filing Errors Breakdown
+  const businessErrors: GstrValidationIssue[] = [];
+  const itemErrors: GstrValidationIssue[] = [];
+  const partyErrors: GstrValidationIssue[] = [];
+  const invoiceErrors: GstrValidationIssue[] = [];
+
+  if (company.tax_regime === 'regular' && (!company.gstin || !isValidGstin(company.gstin))) {
+    businessErrors.push({
+      category: 'business',
+      doc_no: 'PROFILE',
+      entity_name: company.name,
+      message: company.gstin ? `Invalid Business GSTIN (${company.gstin})` : 'Business GSTIN is missing',
+      fix_hint: 'Update valid 15-character GSTIN in Settings → TAXES & GST / Company',
+    });
+  }
+  if (!company.state_code) {
+    businessErrors.push({
+      category: 'business',
+      doc_no: 'PROFILE',
+      entity_name: company.name,
+      message: 'Home State Code is missing',
+      fix_hint: 'Select Home State in Company Settings',
+    });
+  }
+  if (!company.address?.trim()) {
+    businessErrors.push({
+      category: 'business',
+      doc_no: 'PROFILE',
+      entity_name: company.name,
+      message: 'Registered Business Address is blank',
+      fix_hint: 'Add business address in Settings for compliant Tax Invoice & GSTR headers',
+    });
+  }
+
+  const seenItemErr = new Set<string>();
+  const seenPartyErr = new Set<number>();
+  for (const inv of [...sales, ...creditNotes]) {
+    for (const ln of inv.items) {
+      const hsn = (ln.hsn_sac || '').trim();
+      const upper = hsn.toUpperCase();
+      if (!hsn || upper === 'NA' || upper === 'UNSPECIFIED' || upper === '9999' || hsn.length < 4) {
+        const key = `${ln.item_name}__${hsn}`;
+        if (!seenItemErr.has(key)) {
+          seenItemErr.add(key);
+          itemErrors.push({
+            category: 'item',
+            doc_no: inv.invoice_no,
+            entity_name: ln.item_name,
+            message: `Invalid/Missing HSN/SAC "${hsn || 'Empty'}" (min 4 digits required for Table 12)`,
+            fix_hint: `Assign 4/6/8-digit HSN code on Item "${ln.item_name}"`,
+          });
+        }
+      }
+    }
+
+    const partyName = inv.party?.name || inv.party_name || `Party #${inv.party_id}`;
+    if (!seenPartyErr.has(inv.party_id)) {
+      const isRegOrSez = inv.party?.gst_treatment === 'registered' || inv.party?.gst_treatment === 'sez';
+      if (isRegOrSez && (!inv.party?.gstin || !isValidGstin(inv.party.gstin))) {
+        seenPartyErr.add(inv.party_id);
+        partyErrors.push({
+          category: 'party',
+          doc_no: inv.invoice_no,
+          entity_name: partyName,
+          message: inv.party?.gstin ? `Invalid Party GSTIN (${inv.party.gstin})` : 'GSTIN missing for Registered/SEZ party',
+          fix_hint: `Update GSTIN or switch GST Treatment to Unregistered for ${partyName}`,
+        });
+      }
+    }
+
+    if (inv.doc_type === 'credit_note' && !inv.orig_invoice_no) {
+      invoiceErrors.push({
+        category: 'invoice',
+        doc_no: inv.invoice_no,
+        entity_name: partyName,
+        message: 'Credit Note missing Original Invoice Reference No.',
+        fix_hint: 'Link original Sale Invoice No. & Date for GSTR-1 CDNR (9A)',
+      });
+    }
+    if (!inv.place_of_supply) {
+      invoiceErrors.push({
+        category: 'invoice',
+        doc_no: inv.invoice_no,
+        entity_name: partyName,
+        message: 'Place of Supply state code is missing',
+        fix_hint: 'Set State of Supply on invoice',
+      });
+    }
+  }
+  for (const draftInv of invoices.filter((i) => i.status === 'draft')) {
+    invoiceErrors.push({
+      category: 'invoice',
+      doc_no: draftInv.invoice_no,
+      entity_name: draftInv.party?.name || draftInv.party_name || '',
+      message: 'Invoice is still in Draft status (excluded from GSTR-1)',
+      fix_hint: 'Post or cancel draft invoice before filing',
+    });
   }
 
   const hsnMap = new Map<string, {
@@ -284,12 +482,33 @@ export function buildGstReturnSummary(
       b2b_count: b2bCount,
       b2b_taxable: b2bTaxable,
       b2b_tax: b2bTax,
+      b2cl_count: b2clCount,
+      b2cl_taxable: b2clTaxable,
+      b2cl_tax: b2clTax,
       b2c_count: b2cCount,
       b2c_taxable: b2cTaxable,
       b2c_tax: b2cTax,
       cdnr_count: cdnrCount,
       cdnr_taxable: cdnrTaxable,
       cdnr_tax: cdnrTax,
+      cdnur_count: cdnurCount,
+      cdnur_taxable: cdnurTaxable,
+      cdnur_tax: cdnurTax,
+      export_count: exportCount,
+      export_taxable: exportTaxable,
+      export_tax: exportTax,
+      nil_count: nilCount,
+      nil_taxable: nilTaxable,
+      advance_received: 0,
+      advance_adjusted: 0,
+      transactions,
+      errors: {
+        business: businessErrors,
+        item: itemErrors,
+        party: partyErrors,
+        invoice: invoiceErrors,
+        total: businessErrors.length + itemErrors.length + partyErrors.length + invoiceErrors.length,
+      },
       hsn_summary: Array.from(hsnMap.values()),
     },
     gstr3b: {

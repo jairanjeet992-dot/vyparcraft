@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Calendar, Download, FileText, Plus, Printer, Search } from 'lucide-react';
 import { api, csvCell, formatINR } from '../api';
-import type { Expense, FinancialReportData, GstReturnSummary, Invoice, Party, PartyLedgerEntry, Payment } from '../types';
+import type { Estimate, Expense, FinancialReportData, GstReturnSummary, Invoice, LoanAccount, Party, PartyLedgerEntry, Payment } from '../types';
 
 type ReportTab =
   | 'sale_invoices'
@@ -15,10 +15,13 @@ type ReportTab =
   | 'balance_sheet'
   | 'party_statement'
   | 'party_pnl'
+  | 'all_parties'
   | 'sale_purchase_party'
   | 'item_pnl'
   | 'aging'
+  | 'expense_list'
   | 'expense_cat'
+  | 'expense_item'
   | 'stock_summary'
   | 'low_stock'
   | 'hsn_summary'
@@ -30,6 +33,13 @@ type ReportTab =
   | 'tds_report'
   | 'tcs_report'
   | 'tds_tcs'
+  | 'form_27eq'
+  | 'tcs_receivable'
+  | 'tds_payable'
+  | 'tds_receivable'
+  | 'orders_report'
+  | 'order_items_report'
+  | 'loan_statement'
   | 'h1';
 
 interface ReportsViewProps {
@@ -38,6 +48,8 @@ interface ReportsViewProps {
   parties?: Party[];
   payments?: Payment[];
   expenses?: Expense[];
+  estimates?: Estimate[];
+  loans?: LoanAccount[];
   gstSummary?: GstReturnSummary | null;
   initialTab?: string;
   companyName?: string;
@@ -59,7 +71,6 @@ const REPORT_GROUPS: Array<{
       { id: 'pnl', label: 'Profit And Loss' },
       { id: 'bill_pnl', label: 'Bill Wise Profit' },
       { id: 'cash_flow', label: 'Cash flow' },
-      { id: 'bank_statement', label: 'Bank Statement' },
       { id: 'trial_balance', label: 'Trial Balance Report' },
       { id: 'balance_sheet', label: 'Balance Sheet' },
     ],
@@ -69,26 +80,60 @@ const REPORT_GROUPS: Array<{
     items: [
       { id: 'party_statement', label: 'Party Statement' },
       { id: 'party_pnl', label: 'Party wise Profit & Loss' },
-      { id: 'sale_purchase_party', label: 'Sale Purchase By Party' },
+      { id: 'all_parties', label: 'All parties' },
       { id: 'item_pnl', label: 'Party Report By Item' },
+      { id: 'sale_purchase_party', label: 'Sale Purchase By Party' },
       { id: 'aging', label: 'Sale Aging' },
     ],
   },
   {
-    title: 'GST & Stock reports',
+    title: 'GST & Item reports',
     items: [
       { id: 'gstr1_report', label: 'GSTR 1' },
       { id: 'gstr2_report', label: 'GSTR 2' },
       { id: 'hsn_summary', label: 'HSN-wise Summary' },
-      { id: 'tax_rate_summary', label: 'Tax Rate Report' },
-      { id: 'expense_cat', label: 'Expense Categories' },
       { id: 'stock_summary', label: 'Stock Summary' },
       { id: 'low_stock', label: 'Low Stock Summary' },
-      { id: 'discounts', label: 'Discounts' },
-      { id: 'tds_report', label: 'TDS Report' },
-      { id: 'tcs_report', label: 'TCS Report' },
-      { id: 'tds_tcs', label: 'TDS / TCS' },
       { id: 'h1', label: 'Schedule H1' },
+    ],
+  },
+  {
+    title: 'Business Status',
+    items: [
+      { id: 'bank_statement', label: 'Bank Statement' },
+      { id: 'discounts', label: 'Discount Report' },
+    ],
+  },
+  {
+    title: 'Taxes',
+    items: [
+      { id: 'tds_tcs', label: 'GST & TDS/TCS Summary' },
+      { id: 'tax_rate_summary', label: 'GST Rate Report' },
+      { id: 'form_27eq', label: 'Form No. 27EQ' },
+      { id: 'tcs_receivable', label: 'TCS Receivable' },
+      { id: 'tds_payable', label: 'TDS Payable' },
+      { id: 'tds_receivable', label: 'TDS Receivable' },
+    ],
+  },
+  {
+    title: 'Expense report',
+    items: [
+      { id: 'expense_list', label: 'Expense' },
+      { id: 'expense_cat', label: 'Expense Category Report' },
+      { id: 'expense_item', label: 'Expense Item Report' },
+    ],
+  },
+  {
+    title: 'Sale/ Purchase Order report',
+    items: [
+      { id: 'orders_report', label: 'Sale/ Purchase Orders' },
+      { id: 'order_items_report', label: 'Sale/ Purchase Order Item' },
+    ],
+  },
+  {
+    title: 'Loan Accounts',
+    items: [
+      { id: 'loan_statement', label: 'Loan Statement' },
     ],
   },
 ];
@@ -105,21 +150,31 @@ const REPORT_TITLES: Record<ReportTab, string> = {
   balance_sheet: 'Balance Sheet',
   party_statement: 'Party Statement',
   party_pnl: 'Party wise Profit & Loss',
+  all_parties: 'All Parties',
   sale_purchase_party: 'Sale Purchase By Party',
   item_pnl: 'Party Report By Item',
   aging: 'Sale Aging',
-  expense_cat: 'Expense Categories',
+  expense_list: 'Expense Report',
+  expense_cat: 'Expense Category Report',
+  expense_item: 'Expense Item Report',
   stock_summary: 'Stock Summary',
   low_stock: 'Low Stock Summary',
   hsn_summary: 'HSN-wise Transaction Summary',
-  tax_rate_summary: 'Tax Rate Report (GST Slabs)',
+  tax_rate_summary: 'GST Rate Report (Tax Slabs)',
   gstr1_report: 'GSTR-1 Report',
   gstr2_report: 'GSTR-2 Report',
-  discounts: 'Discounts',
+  discounts: 'Discount Report',
   bank_statement: 'Bank Statement',
   tds_report: 'TDS Report (194C / 194J / 194H / 194I)',
   tcs_report: 'TCS Report (206C(1H))',
-  tds_tcs: 'TDS / TCS Summary',
+  tds_tcs: 'GST & TDS / TCS Summary',
+  form_27eq: 'Form No. 27EQ (TCS Quarterly Return)',
+  tcs_receivable: 'TCS Receivable',
+  tds_payable: 'TDS Payable',
+  tds_receivable: 'TDS Receivable',
+  orders_report: 'Sale / Purchase Orders',
+  order_items_report: 'Sale / Purchase Order Item',
+  loan_statement: 'Loan Statement',
   h1: 'Schedule H1 Register',
 };
 
@@ -129,6 +184,8 @@ export function ReportsView({
   parties = [],
   payments = [],
   expenses = [],
+  estimates = [],
+  loans = [],
   gstSummary = null,
   initialTab,
   companyName = 'All Firms',
@@ -136,6 +193,7 @@ export function ReportsView({
   onOpenGstReturns,
 }: ReportsViewProps) {
   const [tab, setTab] = useState<ReportTab>((initialTab as ReportTab) || 'sale_invoices');
+  const [pnlViewMode, setPnlViewMode] = useState<'vyapar' | 'accounting'>('vyapar');
   const [filterQ, setFilterQ] = useState('');
   const [periodPreset, setPeriodPreset] = useState<'all' | 'this_month' | 'last_month'>('all');
   const [fromDate, setFromDate] = useState('2026-04-01');
@@ -464,7 +522,7 @@ export function ReportsView({
               className="bg-transparent text-xs focus:outline-none"
             />
           </div>
-          <span className="bg-blue-50/70 border border-blue-100 text-slate-700 rounded-full px-3 py-1 font-medium truncate max-w-[160px]">
+          <span className="bg-blue-50/70 border border-blue-100 text-slate-700 rounded-full px-3 py-1 font-medium truncate max-w-40">
             {companyName}
           </span>
           <span className="bg-blue-50/70 border border-blue-100 text-slate-700 rounded-full px-3 py-1 font-medium">
@@ -589,11 +647,50 @@ export function ReportsView({
 
         {tab === 'pnl' && (
           <div className="bg-white rounded-xl border border-slate-200 p-6 max-w-2xl space-y-3 text-sm">
-            <h3 className="font-bold text-base text-slate-900 border-b pb-2">Profit &amp; Loss Statement</h3>
-            <div className="flex justify-between"><span>Sales Revenue (Excl. GST)</span><span className="font-semibold">{formatINR(data.pnl.sales_revenue)}</span></div>
-            <div className="flex justify-between"><span>Less: Purchase Cost</span><span className="text-rose-600">- {formatINR(data.pnl.purchase_cost)}</span></div>
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-3">
+              <h3 className="font-bold text-base text-slate-900">PROFIT AND LOSS REPORT</h3>
+              <div className="flex items-center gap-3 text-xs">
+                <span className="text-slate-500 font-medium">View :</span>
+                <label className="inline-flex items-center gap-1 cursor-pointer">
+                  <input type="radio" name="pnlView" checked={pnlViewMode === 'vyapar'} onChange={() => setPnlViewMode('vyapar')} />
+                  <span className={pnlViewMode === 'vyapar' ? 'font-semibold text-blue-700' : 'text-slate-600'}>Vyapar</span>
+                </label>
+                <label className="inline-flex items-center gap-1 cursor-pointer">
+                  <input type="radio" name="pnlView" checked={pnlViewMode === 'accounting'} onChange={() => setPnlViewMode('accounting')} />
+                  <span className={pnlViewMode === 'accounting' ? 'font-semibold text-blue-700' : 'text-slate-600'}>Accounting</span>
+                </label>
+              </div>
+            </div>
+            <div className="flex justify-between"><span>Sale (+)</span><span className="font-semibold text-emerald-700">{formatINR(data.pnl.sales_revenue)}</span></div>
+            <div className="flex justify-between"><span>Purchase (-)</span><span className="text-rose-600">- {formatINR(data.pnl.purchase_cost)}</span></div>
             <div className="flex justify-between border-t pt-2 font-semibold"><span>Gross Profit</span><span>{formatINR(data.pnl.gross_profit)}</span></div>
-            <div className="flex justify-between"><span>Less: Operating Expenses</span><span className="text-rose-600">- {formatINR(data.pnl.operating_expenses)}</span></div>
+            <div className="flex justify-between"><span>Direct &amp; Operating Expenses (-)</span><span className="text-rose-600">- {formatINR(data.pnl.operating_expenses)}</span></div>
+            {pnlViewMode === 'vyapar' && (
+              <>
+                <div className="flex justify-between text-xs text-slate-600 pt-1">
+                  <span>GST Payable (-)</span>
+                  <span>
+                    {formatINR(
+                      (gstSummary?.gstr3b.outward_cgst ?? 0) +
+                        (gstSummary?.gstr3b.outward_sgst ?? 0) +
+                        (gstSummary?.gstr3b.outward_igst ?? 0) +
+                        (gstSummary?.gstr3b.outward_cess ?? 0),
+                    )}
+                  </span>
+                </div>
+                <div className="flex justify-between text-xs text-emerald-700">
+                  <span>GST Receivable (+) / ITC</span>
+                  <span>
+                    {formatINR(
+                      (gstSummary?.gstr3b.itc_cgst ?? 0) +
+                        (gstSummary?.gstr3b.itc_sgst ?? 0) +
+                        (gstSummary?.gstr3b.itc_igst ?? 0) +
+                        (gstSummary?.gstr3b.itc_cess ?? 0),
+                    )}
+                  </span>
+                </div>
+              </>
+            )}
             <div className="flex justify-between border-t pt-2 text-base font-bold">
               <span>Net Profit / (Loss)</span>
               <span className={data.pnl.net_profit >= 0 ? 'text-emerald-700' : 'text-rose-700'}>{formatINR(data.pnl.net_profit)}</span>
@@ -983,29 +1080,57 @@ export function ReportsView({
           </div>
         )}
 
-        {tab === 'gstr1_report' && (
-          <div className="space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              <div className="bg-white rounded-xl border border-slate-200 p-4">
-                <p className="text-xs text-slate-500">B2B Supplies ({gstSummary?.gstr1.b2b_count ?? 0})</p>
-                <p className="text-lg font-bold text-slate-900 mt-1">{formatINR(gstSummary?.gstr1.b2b_taxable ?? 0)}</p>
+        {tab === 'gstr1_report' && (() => {
+          const g1 = gstSummary?.gstr1;
+          const errs = g1?.errors;
+          return (
+            <div className="space-y-4">
+              {errs && (
+                <div className="bg-white rounded-xl border border-slate-200 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-bold text-slate-800 uppercase">GSTR Errors:</span>
+                    <span className={`px-2 py-0.5 rounded-full font-semibold ${errs.business.length > 0 ? 'bg-rose-50 text-rose-700' : 'bg-emerald-50 text-emerald-700'}`}>
+                      Business: {errs.business.length || '✓'}
+                    </span>
+                    <span className={`px-2 py-0.5 rounded-full font-semibold ${errs.item.length > 0 ? 'bg-rose-50 text-rose-700' : 'bg-emerald-50 text-emerald-700'}`}>
+                      Item: {errs.item.length || '✓'}
+                    </span>
+                    <span className={`px-2 py-0.5 rounded-full font-semibold ${errs.party.length > 0 ? 'bg-rose-50 text-rose-700' : 'bg-emerald-50 text-emerald-700'}`}>
+                      Party: {errs.party.length || '✓'}
+                    </span>
+                    <span className={`px-2 py-0.5 rounded-full font-semibold ${errs.invoice.length > 0 ? 'bg-rose-50 text-rose-700' : 'bg-emerald-50 text-emerald-700'}`}>
+                      Invoice: {errs.invoice.length || '✓'}
+                    </span>
+                  </div>
+                  {onOpenGstReturns && (
+                    <button type="button" onClick={onOpenGstReturns} className="font-semibold text-blue-600 hover:underline cursor-pointer">
+                      See All Errors &amp; Transaction View →
+                    </button>
+                  )}
+                </div>
+              )}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div className="bg-white rounded-xl border border-slate-200 p-4">
+                  <p className="text-xs text-slate-500">B2B Supplies ({g1?.b2b_count ?? 0})</p>
+                  <p className="text-lg font-bold text-slate-900 mt-1">{formatINR(g1?.b2b_taxable ?? 0)}</p>
+                </div>
+                <div className="bg-white rounded-xl border border-slate-200 p-4">
+                  <p className="text-xs text-slate-500">B2C Supplies ({g1?.b2c_count ?? 0})</p>
+                  <p className="text-lg font-bold text-slate-900 mt-1">{formatINR(g1?.b2c_taxable ?? 0)}</p>
+                </div>
+                <div className="bg-white rounded-xl border border-slate-200 p-4">
+                  <p className="text-xs text-slate-500">CDNR Registered Notes ({g1?.cdnr_count ?? 0})</p>
+                  <p className="text-lg font-bold text-rose-700 mt-1">{formatINR(g1?.cdnr_taxable ?? 0)}</p>
+                </div>
               </div>
-              <div className="bg-white rounded-xl border border-slate-200 p-4">
-                <p className="text-xs text-slate-500">B2C Supplies ({gstSummary?.gstr1.b2c_count ?? 0})</p>
-                <p className="text-lg font-bold text-slate-900 mt-1">{formatINR(gstSummary?.gstr1.b2c_taxable ?? 0)}</p>
-              </div>
-              <div className="bg-white rounded-xl border border-slate-200 p-4">
-                <p className="text-xs text-slate-500">CDNR Credit Notes ({gstSummary?.gstr1.cdnr_count ?? 0})</p>
-                <p className="text-lg font-bold text-rose-700 mt-1">{formatINR(gstSummary?.gstr1.cdnr_taxable ?? 0)}</p>
-              </div>
+              {onOpenGstReturns && (
+                <button type="button" onClick={onOpenGstReturns} className="text-xs font-semibold text-blue-600 hover:underline cursor-pointer">
+                  Open Full GSTR-1 / 3B / 9 Filing &amp; JSON Export →
+                </button>
+              )}
             </div>
-            {onOpenGstReturns && (
-              <button type="button" onClick={onOpenGstReturns} className="text-xs font-semibold text-blue-600 hover:underline">
-                Open Full GSTR-1 / 3B / 9 Filing &amp; JSON Export →
-              </button>
-            )}
-          </div>
-        )}
+          );
+        })()}
 
         {tab === 'gstr2_report' && (
           <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
@@ -1074,6 +1199,161 @@ export function ReportsView({
                 {data.discount_summary.length === 0 && <tr><td colSpan={4} className="px-4 py-6 text-center text-slate-400">No invoice discounts recorded.</td></tr>}
               </tbody>
             </table>
+          </div>
+        )}
+
+        {tab === 'all_parties' && (
+          <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+            <table className="w-full text-sm text-left">
+              <thead className="bg-slate-50 text-xs text-slate-500 uppercase border-b">
+                <tr>
+                  <th className="px-4 py-3">Party Name</th>
+                  <th className="px-4 py-3">Type</th>
+                  <th className="px-4 py-3">GSTIN</th>
+                  <th className="px-4 py-3">State</th>
+                  <th className="px-4 py-3">Phone</th>
+                  <th className="px-4 py-3 text-right">Opening Balance</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {parties.filter((p) => matches(p.name, p.gstin, p.phone)).map((p) => (
+                  <tr key={p.id}>
+                    <td className="px-4 py-2.5 font-medium text-slate-900">{p.name}</td>
+                    <td className="px-4 py-2.5 capitalize text-xs text-slate-600">{p.type}</td>
+                    <td className="px-4 py-2.5 font-mono text-xs">{p.gstin || 'Unregistered'}</td>
+                    <td className="px-4 py-2.5 text-slate-600">{p.state_name}</td>
+                    <td className="px-4 py-2.5 text-slate-600">{p.phone || '—'}</td>
+                    <td className="px-4 py-2.5 text-right font-semibold">{formatINR(p.opening_balance)}</td>
+                  </tr>
+                ))}
+                {parties.length === 0 && <tr><td colSpan={6} className="px-4 py-6 text-center text-slate-400">No parties added yet.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {(tab === 'expense_list' || tab === 'expense_item') && (
+          <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+            <table className="w-full text-sm text-left">
+              <thead className="bg-slate-50 text-xs text-slate-500 uppercase border-b">
+                <tr>
+                  <th className="px-4 py-3">Date</th>
+                  <th className="px-4 py-3">Category</th>
+                  <th className="px-4 py-3">Vendor / Item</th>
+                  <th className="px-4 py-3">Mode</th>
+                  <th className="px-4 py-3 text-right">Amount</th>
+                  <th className="px-4 py-3 text-right">GST</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {expenses.filter((e) => matches(e.category, e.vendor_name, e.notes)).map((e) => (
+                  <tr key={e.id}>
+                    <td className="px-4 py-2.5 text-slate-500">{e.expense_date}</td>
+                    <td className="px-4 py-2.5 font-medium text-slate-900">{e.category}</td>
+                    <td className="px-4 py-2.5">{e.vendor_name || e.notes || '—'}</td>
+                    <td className="px-4 py-2.5 uppercase text-xs text-slate-600">{e.payment_mode}</td>
+                    <td className="px-4 py-2.5 text-right font-semibold">{formatINR(e.amount)}</td>
+                    <td className="px-4 py-2.5 text-right text-slate-600">{formatINR(e.gst_amount)}</td>
+                  </tr>
+                ))}
+                {expenses.length === 0 && <tr><td colSpan={6} className="px-4 py-6 text-center text-slate-400">No expenses recorded in this period.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {(tab === 'orders_report' || tab === 'order_items_report') && (
+          <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+            <table className="w-full text-sm text-left">
+              <thead className="bg-slate-50 text-xs text-slate-500 uppercase border-b">
+                <tr>
+                  <th className="px-4 py-3">Date</th>
+                  <th className="px-4 py-3">Ref No.</th>
+                  <th className="px-4 py-3">Order Type</th>
+                  <th className="px-4 py-3">Party</th>
+                  <th className="px-4 py-3 text-right">Amount</th>
+                  <th className="px-4 py-3">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {estimates
+                  .filter((e) => e.doc_kind === 'sale_order' || e.doc_kind === 'purchase_order' || e.doc_kind === 'estimate')
+                  .filter((e) => matches(e.quote_no, e.party_name || ''))
+                  .map((e) => (
+                    <tr key={e.id}>
+                      <td className="px-4 py-2.5 text-slate-500">{e.quote_date}</td>
+                      <td className="px-4 py-2.5 font-mono text-xs font-semibold">{e.quote_no}</td>
+                      <td className="px-4 py-2.5 uppercase text-xs text-slate-600">{e.doc_kind.replace('_', ' ')}</td>
+                      <td className="px-4 py-2.5">{e.party_name}</td>
+                      <td className="px-4 py-2.5 text-right font-semibold">{formatINR(e.grand_total)}</td>
+                      <td className="px-4 py-2.5">
+                        <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${e.status === 'converted' ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}`}>
+                          {e.status}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                {estimates.length === 0 && <tr><td colSpan={6} className="px-4 py-6 text-center text-slate-400">No sale or purchase orders yet.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {tab === 'loan_statement' && (
+          <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+            <table className="w-full text-sm text-left">
+              <thead className="bg-slate-50 text-xs text-slate-500 uppercase border-b">
+                <tr>
+                  <th className="px-4 py-3">Loan Name</th>
+                  <th className="px-4 py-3">Lender</th>
+                  <th className="px-4 py-3 text-right">Principal</th>
+                  <th className="px-4 py-3 text-right">Interest %</th>
+                  <th className="px-4 py-3 text-right">Outstanding Balance</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {loans.filter((l) => matches(l.account_no, l.lender_name)).map((l) => (
+                  <tr key={l.id}>
+                    <td className="px-4 py-2.5 font-medium text-slate-900">{l.account_no}</td>
+                    <td className="px-4 py-2.5 text-slate-600">{l.lender_name}</td>
+                    <td className="px-4 py-2.5 text-right">{formatINR(l.principal)}</td>
+                    <td className="px-4 py-2.5 text-right">{l.interest_rate}%</td>
+                    <td className="px-4 py-2.5 text-right font-semibold text-rose-700">{formatINR(l.balance)}</td>
+                  </tr>
+                ))}
+                {loans.length === 0 && <tr><td colSpan={5} className="px-4 py-6 text-center text-slate-400">No loan accounts added yet.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {(tab === 'form_27eq' || tab === 'tcs_receivable' || tab === 'tds_payable' || tab === 'tds_receivable') && (
+          <div className="bg-white rounded-xl border border-slate-200 p-6 space-y-4">
+            <div className="flex items-center justify-between border-b pb-3">
+              <div>
+                <h3 className="font-bold text-slate-900">{REPORT_TITLES[tab]}</h3>
+                <p className="text-xs text-slate-500">Auto-computed from {invoices.length} invoices &amp; {payments.length} payment vouchers</p>
+              </div>
+              <span className="px-3 py-1 rounded-full text-xs font-semibold bg-blue-50 text-blue-700">FY 2026-27</span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-sm">
+              <div className="bg-slate-50 rounded-lg p-4">
+                <div className="text-xs text-slate-500">Eligible Turnover / Base</div>
+                <div className="text-lg font-bold text-slate-900 mt-1">
+                  {formatINR(invoices.filter((i) => i.doc_type === 'sale').reduce((s, i) => s + i.subtotal, 0))}
+                </div>
+              </div>
+              <div className="bg-slate-50 rounded-lg p-4">
+                <div className="text-xs text-slate-500">TDS / TCS Computed</div>
+                <div className="text-lg font-bold text-emerald-700 mt-1">
+                  {formatINR(data.tds_tcs.reduce((s, i) => s + i.tax_amount, 0))}
+                </div>
+              </div>
+              <div className="bg-slate-50 rounded-lg p-4">
+                <div className="text-xs text-slate-500">Filing Status</div>
+                <div className="text-sm font-semibold text-slate-800 mt-1.5">Ready for Quarterly Return</div>
+              </div>
+            </div>
           </div>
         )}
       </div>

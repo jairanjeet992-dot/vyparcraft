@@ -175,15 +175,36 @@ describe('VyparCraft Full Feature E2E Suite', () => {
     assert.ok(fin.data.tax_rate_summary.length >= 1);
 
     // 6b. 1-Click Sale -> Credit Note Return & GSTR-9 Annual Summary
-    const ret = await apiJson<{ doc_type: string; invoice_no: string }>(`/invoices/${inv.data.id}/convert-return`, 'POST');
+    const ret = await apiJson<{ doc_type: string; invoice_no: string; orig_invoice_no?: string; orig_invoice_date?: string }>(`/invoices/${inv.data.id}/convert-return`, 'POST');
     assert.equal(ret.status, 201);
     assert.equal(ret.data.doc_type, 'credit_note');
     assert.ok(ret.data.invoice_no.startsWith('CN-'));
+    assert.equal(ret.data.orig_invoice_no, 'E2E-INV-001');
+    assert.equal(ret.data.orig_invoice_date, '2026-12-14');
 
-    const gstRet = await apiJson<{ gstr9?: { invoice_count: number; credit_note_count: number } }>(`/gst-returns?companyId=${cid}&period=2026-12`);
+    const manualCn = await apiJson<{ id: number; orig_invoice_no: string; meta_json: string }>('/invoices', 'POST', {
+      company_id: cid,
+      invoice_no: 'CN-MANUAL-001',
+      doc_type: 'credit_note',
+      invoice_date: '2026-12-15',
+      party_id: partyRes.data.id,
+      place_of_supply: '27',
+      status: 'posted',
+      notes: 'Manual CN',
+      orig_invoice_no: 'E2E-INV-001',
+      orig_invoice_date: '2026-12-14',
+      meta_json: JSON.stringify({ po_no: 'PO-99', reverse_charge: false }),
+      items: [{ item_id: itemRes.data.id, item_name: 'POS Counter Kit', hsn_sac: '8471', qty: 1, rate: 1000, discount_pct: 0, gst_rate: 18, cess_rate: 0 }],
+    });
+    assert.equal(manualCn.status, 201);
+    assert.equal(manualCn.data.orig_invoice_no, 'E2E-INV-001');
+
+    const gstRet = await apiJson<{ gstr1: { errors?: { total: number }; transactions?: unknown[] }; gstr9?: { invoice_count: number; credit_note_count: number } }>(`/gst-returns?companyId=${cid}&period=2026-12`);
     assert.equal(gstRet.status, 200);
     assert.ok((gstRet.data.gstr9?.invoice_count ?? 0) >= 1);
-    assert.ok((gstRet.data.gstr9?.credit_note_count ?? 0) >= 1);
+    assert.ok((gstRet.data.gstr9?.credit_note_count ?? 0) >= 2);
+    assert.ok(Array.isArray(gstRet.data.gstr1.transactions));
+    assert.ok(typeof gstRet.data.gstr1.errors?.total === 'number');
 
     // 6c. Purchase Order -> Purchase Invoice, Delivery Challan, Fixed Assets & Other Income
     const po = await apiJson<{ id: number }>('/estimates', 'POST', {
@@ -263,6 +284,40 @@ describe('VyparCraft Full Feature E2E Suite', () => {
     assert.equal(finRep.status, 200);
     assert.ok(Array.isArray(finRep.data.tds_report));
     assert.ok(Array.isArray(finRep.data.tcs_report));
+
+    // 8b. Recurring Invoices & Bulk Item Update
+    const rec = await apiJson<{ id: number }>('/recurring', 'POST', {
+      company_id: cid, title: 'Monthly Support', party_id: partyRes.data.id, item_id: itemRes.data.id, qty: 1, frequency: 'monthly', next_run_date: '2026-12-15',
+    });
+    assert.equal(rec.status, 201);
+    const recGen = await apiJson<{ invoice: { id: number }; next_run_date: string }>(`/recurring/${rec.data.id}/generate`, 'POST');
+    assert.equal(recGen.status, 201);
+    assert.equal(recGen.data.next_run_date, '2027-01-15');
+    const bulkUpd = await apiJson<{ updated: number }>('/items/bulk-update', 'POST', {
+      company_id: cid,
+      updates: [{ id: itemRes.data.id, sale_price: 62000, purchase_price: 46000, gst_rate: 18, min_stock: 3 }],
+    });
+    assert.equal(bulkUpd.status, 200);
+    assert.equal(bulkUpd.data.updated, 1);
+
+    // 8c. Additional Charges & Cancel Invoice
+    const addInv = await apiJson<{ id: number; grand_total: number; additional_charges: number }>('/invoices', 'POST', {
+      company_id: cid,
+      invoice_no: 'ADD-CHG-001',
+      doc_type: 'sale',
+      invoice_date: '2026-12-15',
+      party_id: partyRes.data.id,
+      place_of_supply: '29',
+      status: 'posted',
+      additional_charges: 250,
+      items: [{ item_id: itemRes.data.id, item_name: 'POS Counter Kit', hsn_sac: '8471', qty: 1, rate: 1000, discount_pct: 0, gst_rate: 18, cess_rate: 0 }],
+    });
+    assert.equal(addInv.status, 201);
+    assert.equal(addInv.data.additional_charges, 250);
+    assert.equal(addInv.data.grand_total, 1430);
+    const cancelRes = await apiJson<{ ok: boolean }>(`/invoices/${addInv.data.id}/cancel`, 'POST');
+    assert.equal(cancelRes.status, 200);
+    assert.equal(cancelRes.data.ok, true);
 
     // 9. Close-Book Lock enforcement
     await apiJson(`/companies/${cid}`, 'PUT', {

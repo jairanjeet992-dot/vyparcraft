@@ -73,6 +73,12 @@ export const api = {
     place_of_supply: string;
     status: string;
     notes: string;
+    additional_charges?: number;
+    orig_invoice_no?: string;
+    orig_invoice_date?: string;
+    eway_bill_no?: string;
+    meta_json?: string;
+    round_off_enabled?: boolean;
     items: InvoiceItemInput[];
   }) => request<Invoice>('/api/invoices', { method: 'POST', body: JSON.stringify(data) }),
   updateInvoiceStatus: (id: number, status: string) =>
@@ -81,6 +87,8 @@ export const api = {
     request<{ irn: string; ack_no: string }>(`/api/invoices/${id}/einvoice`, { method: 'POST' }),
   generateEwayBill: (id: number) =>
     request<{ eway_bill_no: string }>(`/api/invoices/${id}/ewaybill`, { method: 'POST' }),
+  cancelInvoice: (id: number) =>
+    request<{ ok: boolean }>(`/api/invoices/${id}/cancel`, { method: 'POST' }),
 
   getGstReturns: (companyId: number, period: string) =>
     request<GstReturnSummary>(`/api/gst-returns?companyId=${companyId}&period=${period}`),
@@ -218,6 +226,21 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ company_id, period, question }),
     }),
+  bulkUpdateItems: (
+    company_id: number,
+    updates: Array<{ id: number; sale_price: number; purchase_price: number; gst_rate: number; min_stock: number }>,
+  ) =>
+    request<{ updated: number }>('/api/items/bulk-update', {
+      method: 'POST',
+      body: JSON.stringify({ company_id, updates }),
+    }),
+  getRecurring: (companyId: number) =>
+    request<import('./types').RecurringInvoice[]>(`/api/recurring?companyId=${companyId}`),
+  createRecurring: (data: Partial<import('./types').RecurringInvoice>) =>
+    request<import('./types').RecurringInvoice>('/api/recurring', { method: 'POST', body: JSON.stringify(data) }),
+  deleteRecurring: (id: number) => request<{ ok: boolean }>(`/api/recurring/${id}`, { method: 'DELETE' }),
+  generateRecurring: (id: number) =>
+    request<{ invoice: Invoice; next_run_date: string }>(`/api/recurring/${id}/generate`, { method: 'POST' }),
 };
 
 declare global {
@@ -236,19 +259,34 @@ declare global {
 }
 
 export type CurrencyCode = 'INR' | 'USD' | 'AED';
-const CURRENCY_RATES: Record<CurrencyCode, number> = { INR: 1, USD: 0.012, AED: 0.044 };
 let activeCurrency: CurrencyCode = 'INR';
 
 export function setDisplayCurrency(currency: CurrencyCode) {
   activeCurrency = currency;
 }
 
+function getCurrencyRate(code: CurrencyCode): number {
+  if (code === 'INR') return 1;
+  if (typeof window !== 'undefined') {
+    const raw = Number(localStorage.getItem(code === 'USD' ? 'vyparcraft_rate_usd' : 'vyparcraft_rate_aed'));
+    if (Number.isFinite(raw) && raw > 0) return 1 / raw;
+  }
+  return code === 'USD' ? 0.012 : 0.044;
+}
+
 export function formatINR(amount: number): string {
-  const converted = (amount || 0) * CURRENCY_RATES[activeCurrency];
+  const converted = (amount || 0) * getCurrencyRate(activeCurrency);
+  let decimals = 2;
+  if (typeof window !== 'undefined') {
+    const rawDec = Number(localStorage.getItem('vyparcraft_decimals'));
+    if (localStorage.getItem('vyparcraft_decimals') !== null && Number.isFinite(rawDec)) {
+      decimals = Math.min(4, Math.max(0, Math.round(rawDec)));
+    }
+  }
   return new Intl.NumberFormat(activeCurrency === 'INR' ? 'en-IN' : 'en-US', {
     style: 'currency',
     currency: activeCurrency,
-    maximumFractionDigits: 2,
+    maximumFractionDigits: decimals,
   }).format(converted);
 }
 
