@@ -343,6 +343,41 @@ db.exec(`
     active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
+
+  CREATE TABLE IF NOT EXISTS gst_recon_sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    period_from TEXT NOT NULL DEFAULT '',
+    period_to TEXT NOT NULL DEFAULT '',
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  -- SMTP settings for vendor report emails. NOTE: the password is stored in
+  -- this local SQLite file (plaintext) because VyparCraft is offline-first
+  -- with no key store; it is never sent back to the client. Use a Gmail App
+  -- Password / dedicated mailbox password, not a primary account password.
+  CREATE TABLE IF NOT EXISTS email_settings (
+    company_id INTEGER PRIMARY KEY REFERENCES companies(id) ON DELETE CASCADE,
+    host TEXT NOT NULL DEFAULT '',
+    port INTEGER NOT NULL DEFAULT 587,
+    security TEXT NOT NULL DEFAULT 'starttls',
+    username TEXT NOT NULL DEFAULT '',
+    password TEXT NOT NULL DEFAULT '',
+    from_name TEXT NOT NULL DEFAULT '',
+    from_email TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS vendor_emails (
+    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    supplier_gstin TEXT NOT NULL,
+    email TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (company_id, supplier_gstin)
+  );
 `);
 
 const compCols = db.prepare('PRAGMA table_info(companies)').all() as Array<{ name: string }>;

@@ -10,7 +10,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test server/gstEngine.test.ts server/caAutomation.test.ts server/ocrEngine.test.ts server/e2e.test.ts"
+    "test": "node --experimental-strip-types --test server/gstEngine.test.ts server/gstRecon.test.ts server/reconExport.test.ts server/caAutomation.test.ts server/ocrEngine.test.ts server/e2e.test.ts"
   },
   "dependencies": {
     "express": "^5.1.0",

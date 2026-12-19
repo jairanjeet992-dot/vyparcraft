@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Download, FileCode2, GitCompare } from 'lucide-react';
-import { api, csvCell, formatINR } from '../api';
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Download, FileCode2 } from 'lucide-react';
+import { csvCell, formatINR } from '../api';
 import { getVyaparPrefs } from '../utils/appPrefs';
-import type { GstReturnSummary, Gstr2bMatchRow } from '../types';
+import type { GstReturnSummary } from '../types';
+import { GstReconView } from './GstReconView';
 
 interface GstReturnsViewProps {
   period: string;
@@ -16,31 +17,7 @@ export function GstReturnsView({ period, onChangePeriod, summary }: GstReturnsVi
   const [gstr1SectionFilter, setGstr1SectionFilter] = useState<string>('ALL');
   const [showErrorsDetail, setShowErrorsDetail] = useState(false);
   const [compRate, setCompRate] = useState<number>(1);
-  const [reconRows, setReconRows] = useState<Gstr2bMatchRow[] | null>(null);
-  const [reconSummary, setReconSummary] = useState<{ matched: number; mismatch: number; missing_in_books: number; missing_in_2b: number } | null>(null);
   const prefs = getVyaparPrefs();
-
-  const runRecon = async (portalBills: Array<{ invoice_no: string; supplier_gstin: string; taxable_value: number; tax: number }>) => {
-    if (!summary) return;
-    const res = await api.reconcileGstr2b(summary.company.id, period, portalBills);
-    setReconRows(res.rows);
-    setReconSummary(res.summary);
-  };
-
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      try {
-        const parsed = JSON.parse(String(reader.result));
-        if (Array.isArray(parsed)) void runRecon(parsed);
-      } catch {
-        // ignore invalid JSON
-      }
-    };
-    reader.readAsText(file);
-  };
 
   const exportJson = () => {
     if (!summary) return;
@@ -122,7 +99,7 @@ export function GstReturnsView({ period, onChangePeriod, summary }: GstReturnsVi
           { id: 'gstr2b', label: 'GSTR-2B (Purchase ITC)' },
           { id: 'gstr4', label: 'GSTR-4 (Composition)' },
           { id: 'gstr9', label: 'GSTR-9 (Annual Summary)' },
-          { id: 'recon', label: '2B Reconciliation' },
+          { id: 'recon', label: 'GST Reconciliation' },
         ].map((t) => (
           <button
             key={t.id}
@@ -511,75 +488,7 @@ export function GstReturnsView({ period, onChangePeriod, summary }: GstReturnsVi
           </div>
         </div>
       ) : (
-        <div className="space-y-4">
-          <div className="bg-white rounded-xl border border-slate-200 p-5 flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <h3 className="font-semibold text-slate-800">GSTR-2B vs. Purchase Register Reconciliation</h3>
-              <p className="text-xs text-slate-500">Upload a GSTR-2B JSON array or run a sample match against your recorded purchases</p>
-            </div>
-            <div className="flex items-center gap-2">
-              <label className="cursor-pointer bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 px-3 py-2 rounded-lg text-xs font-medium">
-                Upload 2B JSON
-                <input type="file" accept=".json" onChange={handleFileUpload} className="hidden" />
-              </label>
-              <button
-                onClick={() =>
-                  void runRecon([
-                    { invoice_no: 'PUR-2627-001', supplier_gstin: '29AABCN5544K1Z7', taxable_value: 48000, tax: 8640 },
-                    { invoice_no: 'PORTAL-ONLY-99', supplier_gstin: '29AABCT1111A1Z1', taxable_value: 10000, tax: 1800 },
-                  ])
-                }
-                className="inline-flex items-center gap-1.5 bg-rose-600 hover:bg-rose-700 text-white px-3 py-2 rounded-lg text-xs font-medium"
-              >
-                <GitCompare className="w-4 h-4" /> Run Sample Match
-              </button>
-            </div>
-          </div>
-
-          {reconSummary && (
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
-              <div className="bg-emerald-50 text-emerald-800 p-3 rounded-lg font-medium">Matched: {reconSummary.matched}</div>
-              <div className="bg-amber-50 text-amber-800 p-3 rounded-lg font-medium">Mismatch: {reconSummary.mismatch}</div>
-              <div className="bg-rose-50 text-rose-800 p-3 rounded-lg font-medium">Missing in Books: {reconSummary.missing_in_books}</div>
-              <div className="bg-slate-100 text-slate-700 p-3 rounded-lg font-medium">Missing in 2B: {reconSummary.missing_in_2b}</div>
-            </div>
-          )}
-
-          {reconRows && (
-            <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
-              <table className="w-full text-sm text-left">
-                <thead className="bg-slate-50 text-xs text-slate-500 uppercase border-b">
-                  <tr>
-                    <th className="px-4 py-3">Invoice No</th>
-                    <th className="px-4 py-3">Supplier GSTIN</th>
-                    <th className="px-4 py-3 text-right">Portal Taxable</th>
-                    <th className="px-4 py-3 text-right">Book Taxable</th>
-                    <th className="px-4 py-3">Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {reconRows.map((r, i) => (
-                    <tr key={i}>
-                      <td className="px-4 py-3 font-medium">{r.invoice_no}</td>
-                      <td className="px-4 py-3 font-mono text-xs">{r.supplier_gstin}</td>
-                      <td className="px-4 py-3 text-right">{formatINR(r.portal_taxable)}</td>
-                      <td className="px-4 py-3 text-right">{formatINR(r.book_taxable)}</td>
-                      <td className="px-4 py-3">
-                        <span className={`px-2 py-0.5 rounded-full text-xs font-medium capitalize ${
-                          r.status === 'matched' ? 'bg-emerald-50 text-emerald-700' :
-                          r.status === 'mismatch' ? 'bg-amber-50 text-amber-700' :
-                          'bg-rose-50 text-rose-700'
-                        }`}>
-                          {r.status.replace(/_/g, ' ')}
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
+        <GstReconView companyId={summary.company.id} period={period} />
       )}
 
       {summary && subTab === 'gstr4' && (() => {

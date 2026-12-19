@@ -21,6 +21,22 @@ import {
   extractTextFromPdfBuffer,
   parsePurchaseBillText,
 } from './ocrEngine.ts';
+import { makeDoc, reconcile, type ReconDoc, type ReconResult } from './gstRecon.ts';
+import {
+  buildAllVendorsZip,
+  buildReconXlsx,
+  vendorEmailBody,
+  vendorEmailSubject,
+  type ManualOverrides,
+  type ReconExportMeta,
+} from './reconExport.ts';
+import {
+  SMTP_PRESETS,
+  isValidEmail,
+  sendSmtpEmail,
+  validateSmtpSettings,
+  type SmtpSettings,
+} from './smtp.ts';
 import type { BankStatementEntry, Company, Invoice, InvoiceItem, InvoiceItemInput, Party } from '../src/types.ts';
 
 seedIfEmpty();
@@ -936,6 +952,349 @@ app.post('/api/gstr2b/reconcile', (req, res) => {
   };
 
   res.json({ rows, summary });
+});
+
+// Advanced GST Reconciliation (2A / 2B / IMS vs purchase register)
+app.post('/api/gst-recon/run', (req, res) => {
+  const {
+    company_id,
+    period_from,
+    period_to,
+    portal_docs,
+    book_docs,
+    use_vyparcraft_books,
+    carry_forward,
+    tolerance,
+  } = req.body as {
+    company_id: number;
+    period_from?: string;
+    period_to?: string;
+    portal_docs: ReconDoc[];
+    book_docs?: ReconDoc[];
+    use_vyparcraft_books?: boolean;
+    carry_forward?: ReconDoc[];
+    tolerance?: number;
+  };
+  const company = db.prepare('SELECT * FROM companies WHERE id = ?').get(company_id) as unknown as Company | undefined;
+  if (!company) {
+    res.status(404).json({ error: 'Company not found' });
+    return;
+  }
+
+  let books: ReconDoc[] = (book_docs || []).map((d) => makeDoc({ ...d, source: 'books' }));
+  if (use_vyparcraft_books) {
+    const from = period_from ? `${period_from}-01` : '0000-01-01';
+    const to = period_to ? `${period_to}-31` : '9999-12-31';
+    const purchases = db
+      .prepare(
+        `SELECT i.*, p.name as party_name, p.gstin as party_gstin
+         FROM invoices i JOIN parties p ON p.id = i.party_id
+         WHERE i.company_id = ? AND i.doc_type IN ('purchase', 'debit_note')
+           AND i.invoice_date BETWEEN ? AND ? AND i.status NOT IN ('cancelled', 'draft')
+         ORDER BY i.invoice_date ASC`,
+      )
+      .all(company_id, from, to) as Array<Record<string, unknown>>;
+    books = [
+      ...books,
+      ...purchases.map((p) =>
+        makeDoc({
+          id: `vyparcraft-${p.id}`,
+          source: 'books',
+          source_file: 'VyparCraft purchases',
+          doc_type: p.doc_type === 'debit_note' ? 'debit_note' : 'invoice',
+          supplier_name: String(p.party_name || ''),
+          supplier_gstin: String(p.party_gstin || ''),
+          recipient_gstin: company.gstin || '',
+          invoice_no: String(p.invoice_no || ''),
+          invoice_date: String(p.invoice_date || ''),
+          taxable_value: Number(p.subtotal || 0),
+          cgst: Number(p.cgst_total || 0),
+          sgst: Number(p.sgst_total || 0),
+          igst: Number(p.igst_total || 0),
+          cess: Number(p.cess_total || 0),
+          total_value: Number(p.grand_total || 0),
+        }),
+      ),
+    ];
+  }
+
+  const portal = (portal_docs || []).map((d) => makeDoc({ ...d, source: 'portal' }));
+  const result = reconcile(portal, books, {
+    company_gstin: company.gstin || '',
+    period_from,
+    period_to,
+    tolerance,
+    carry_forward: (carry_forward || []).map((d) => makeDoc({ ...d, source: 'portal' })),
+    current_period: period_to,
+  });
+  res.json(result);
+});
+
+// Saved recon sessions (save & continue + carry-forward source)
+app.get('/api/gst-recon/sessions', (req, res) => {
+  const companyId = Number(req.query.companyId);
+  const rows = db
+    .prepare(
+      `SELECT id, company_id, name, period_from, period_to, created_at, updated_at
+       FROM gst_recon_sessions WHERE company_id = ? ORDER BY updated_at DESC, id DESC`,
+    )
+    .all(companyId);
+  res.json(rows);
+});
+
+app.get('/api/gst-recon/sessions/:id', (req, res) => {
+  const row = db.prepare('SELECT * FROM gst_recon_sessions WHERE id = ?').get(Number(req.params.id)) as
+    | Record<string, unknown>
+    | undefined;
+  if (!row) {
+    res.status(404).json({ error: 'Session not found' });
+    return;
+  }
+  res.json({ ...row, payload: JSON.parse(String(row.payload_json || '{}')) });
+});
+
+app.post('/api/gst-recon/sessions', (req, res) => {
+  const { id, company_id, name, period_from, period_to, payload } = req.body as {
+    id?: number;
+    company_id: number;
+    name: string;
+    period_from?: string;
+    period_to?: string;
+    payload: unknown;
+  };
+  if (!company_id || !name) {
+    res.status(400).json({ error: 'company_id and name are required' });
+    return;
+  }
+  const payloadJson = JSON.stringify(payload ?? {});
+  if (id) {
+    db.prepare(
+      `UPDATE gst_recon_sessions
+       SET name = ?, period_from = ?, period_to = ?, payload_json = ?, updated_at = datetime('now')
+       WHERE id = ? AND company_id = ?`,
+    ).run(name, period_from || '', period_to || '', payloadJson, id, company_id);
+    res.json({ id });
+    return;
+  }
+  const result = db
+    .prepare(
+      `INSERT INTO gst_recon_sessions (company_id, name, period_from, period_to, payload_json)
+       VALUES (?, ?, ?, ?, ?)`,
+    )
+    .run(company_id, name, period_from || '', period_to || '', payloadJson);
+  logAudit(company_id, 'CREATE', 'gst_recon_session', Number(result.lastInsertRowid), `Saved GST recon session "${name}"`);
+  res.json({ id: Number(result.lastInsertRowid) });
+});
+
+app.delete('/api/gst-recon/sessions/:id', (req, res) => {
+  db.prepare('DELETE FROM gst_recon_sessions WHERE id = ?').run(Number(req.params.id));
+  res.json({ ok: true });
+});
+
+// --- GST recon Excel export (native .xlsx, zero-dependency writer) ---
+const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+app.post('/api/gst-recon/export.xlsx', async (req, res) => {
+  const { company_id, kind, vendor_gstin, result, manual, period_from, period_to, source_type } = req.body as {
+    company_id: number;
+    kind: 'full' | 'mismatches' | 'vendor' | 'all_vendors';
+    vendor_gstin?: string;
+    result: ReconResult;
+    manual?: ManualOverrides;
+    period_from?: string;
+    period_to?: string;
+    source_type?: string;
+  };
+  if (!result || !Array.isArray(result.rows)) {
+    res.status(400).json({ error: 'A reconciliation result is required' });
+    return;
+  }
+  const company = db.prepare('SELECT * FROM companies WHERE id = ?').get(company_id) as unknown as Company | undefined;
+  const meta: ReconExportMeta = {
+    company_name: company?.name || '',
+    company_gstin: company?.gstin || '',
+    period_from,
+    period_to,
+    source_type,
+  };
+  try {
+    if (kind === 'all_vendors') {
+      const zip = await buildAllVendorsZip(result, meta, manual || {});
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', `attachment; filename="gst-recon-vendors-${period_from || ''}-${period_to || ''}.zip"`);
+      res.send(Buffer.from(zip));
+      return;
+    }
+    if (kind === 'vendor' && !vendor_gstin) {
+      res.status(400).json({ error: 'vendor_gstin is required for a vendor report' });
+      return;
+    }
+    const xlsx = await buildReconXlsx(kind, result, meta, manual || {}, vendor_gstin || '');
+    const filename =
+      kind === 'vendor'
+        ? `gst-recon-${vendor_gstin}.xlsx`
+        : `gst-recon-${kind}-${period_from || ''}-${period_to || ''}.xlsx`;
+    res.setHeader('Content-Type', XLSX_MIME);
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(Buffer.from(xlsx));
+  } catch (e) {
+    res.status(500).json({ error: e instanceof Error ? e.message : 'Excel export failed' });
+  }
+});
+
+// --- Vendor email: SMTP settings, test mail, direct send with Excel attached ---
+function loadSmtpSettings(companyId: number): SmtpSettings | null {
+  const row = db.prepare('SELECT * FROM email_settings WHERE company_id = ?').get(companyId) as
+    | Record<string, unknown>
+    | undefined;
+  if (!row) return null;
+  return {
+    host: String(row.host || ''),
+    port: Number(row.port || 587),
+    security: (String(row.security || 'starttls') as SmtpSettings['security']),
+    username: String(row.username || ''),
+    password: String(row.password || ''),
+    from_name: String(row.from_name || ''),
+    from_email: String(row.from_email || ''),
+  };
+}
+
+app.get('/api/gst-recon/email-settings', (req, res) => {
+  const companyId = Number(req.query.companyId);
+  const settings = loadSmtpSettings(companyId);
+  const vendorEmails = db
+    .prepare('SELECT supplier_gstin, email FROM vendor_emails WHERE company_id = ?')
+    .all(companyId) as Array<{ supplier_gstin: string; email: string }>;
+  res.json({
+    presets: SMTP_PRESETS,
+    // Password is never returned to the client.
+    settings: settings ? { ...settings, password: '', has_password: Boolean(settings.password) } : null,
+    vendor_emails: Object.fromEntries(vendorEmails.map((v) => [v.supplier_gstin, v.email])),
+  });
+});
+
+app.put('/api/gst-recon/email-settings', (req, res) => {
+  const { company_id, host, port, security, username, password, from_name, from_email } = req.body as {
+    company_id: number;
+  } & Partial<SmtpSettings>;
+  if (!company_id) {
+    res.status(400).json({ error: 'company_id is required' });
+    return;
+  }
+  const existing = loadSmtpSettings(company_id);
+  const next: SmtpSettings = {
+    host: (host ?? existing?.host ?? '').trim(),
+    port: Number(port ?? existing?.port ?? 587),
+    security: security ?? existing?.security ?? 'starttls',
+    username: (username ?? existing?.username ?? '').trim(),
+    // Empty password in the form means "keep the saved one".
+    password: password ? password : existing?.password || '',
+    from_name: (from_name ?? existing?.from_name ?? '').trim(),
+    from_email: (from_email ?? existing?.from_email ?? '').trim(),
+  };
+  const errors = validateSmtpSettings(next);
+  if (errors.length) {
+    res.status(400).json({ error: errors.join('; ') });
+    return;
+  }
+  db.prepare(
+    `INSERT INTO email_settings (company_id, host, port, security, username, password, from_name, from_email, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+     ON CONFLICT(company_id) DO UPDATE SET host = excluded.host, port = excluded.port,
+       security = excluded.security, username = excluded.username, password = excluded.password,
+       from_name = excluded.from_name, from_email = excluded.from_email, updated_at = datetime('now')`,
+  ).run(company_id, next.host, next.port, next.security, next.username, next.password, next.from_name, next.from_email);
+  logAudit(company_id, 'UPDATE', 'email_settings', company_id, 'Updated SMTP settings for vendor emails');
+  res.json({ ok: true, has_password: Boolean(next.password) });
+});
+
+app.post('/api/gst-recon/email-test', async (req, res) => {
+  const { company_id, to } = req.body as { company_id: number; to?: string };
+  const settings = loadSmtpSettings(company_id);
+  if (!settings) {
+    res.status(400).json({ error: 'Save SMTP settings first' });
+    return;
+  }
+  const recipient = (to || settings.from_email || '').trim();
+  if (!isValidEmail(recipient)) {
+    res.status(400).json({ error: 'A valid test recipient email is required' });
+    return;
+  }
+  try {
+    await sendSmtpEmail(settings, {
+      to: recipient,
+      subject: 'VyparCraft test email — GST reconciliation vendor reports',
+      text: 'This is a test email from VyparCraft. Your SMTP settings are working; vendor reconciliation reports can now be sent directly.',
+    });
+    res.json({ ok: true, to: recipient });
+  } catch (e) {
+    res.status(502).json({ error: e instanceof Error ? e.message : 'Test email failed' });
+  }
+});
+
+app.post('/api/gst-recon/send-vendor-emails', async (req, res) => {
+  const { company_id, result, manual, period_from, period_to, source_type, vendors } = req.body as {
+    company_id: number;
+    result: ReconResult;
+    manual?: ManualOverrides;
+    period_from?: string;
+    period_to?: string;
+    source_type?: string;
+    vendors: Array<{ supplier_gstin: string; email: string }>;
+  };
+  if (!result || !Array.isArray(result.rows) || !Array.isArray(vendors) || vendors.length === 0) {
+    res.status(400).json({ error: 'A reconciliation result and at least one vendor are required' });
+    return;
+  }
+  const settings = loadSmtpSettings(company_id);
+  if (!settings) {
+    res.status(400).json({ error: 'Save SMTP settings first' });
+    return;
+  }
+  const company = db.prepare('SELECT * FROM companies WHERE id = ?').get(company_id) as unknown as Company | undefined;
+  const meta: ReconExportMeta = {
+    company_name: company?.name || '',
+    company_gstin: company?.gstin || '',
+    period_from,
+    period_to,
+    source_type,
+  };
+
+  const outcomes: Array<{ supplier_gstin: string; email: string; ok: boolean; error?: string }> = [];
+  for (const vendor of vendors) {
+    const gstin = (vendor.supplier_gstin || '').trim();
+    const email = (vendor.email || '').trim();
+    if (!isValidEmail(email)) {
+      outcomes.push({ supplier_gstin: gstin, email, ok: false, error: 'Invalid or missing email address' });
+      continue;
+    }
+    // Remember the address for next time, even if this send fails.
+    db.prepare(
+      `INSERT INTO vendor_emails (company_id, supplier_gstin, email, updated_at)
+       VALUES (?, ?, ?, datetime('now'))
+       ON CONFLICT(company_id, supplier_gstin) DO UPDATE SET email = excluded.email, updated_at = datetime('now')`,
+    ).run(company_id, gstin, email);
+    try {
+      const xlsx = await buildReconXlsx('vendor', result, meta, manual || {}, gstin);
+      await sendSmtpEmail(settings, {
+        to: email,
+        subject: vendorEmailSubject(gstin, meta),
+        text: vendorEmailBody(result, gstin, meta, manual || {}),
+        attachments: [{ filename: `gst-recon-${gstin}.xlsx`, content: xlsx, content_type: XLSX_MIME }],
+      });
+      outcomes.push({ supplier_gstin: gstin, email, ok: true });
+    } catch (e) {
+      outcomes.push({
+        supplier_gstin: gstin,
+        email,
+        ok: false,
+        error: e instanceof Error ? e.message : 'Send failed',
+      });
+    }
+  }
+  const sent = outcomes.filter((o) => o.ok).length;
+  logAudit(company_id, 'CREATE', 'vendor_emails', company_id, `Sent ${sent}/${outcomes.length} vendor recon emails`);
+  res.json({ ok: sent > 0, sent, failed: outcomes.length - sent, outcomes });
 });
 
 // Tally XML Export

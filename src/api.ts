@@ -151,6 +151,112 @@ export const api = {
       { method: 'POST', body: JSON.stringify({ company_id: companyId, period, portal_bills: portalBills }) },
     ),
 
+  runGstRecon: (data: {
+    company_id: number;
+    period_from?: string;
+    period_to?: string;
+    portal_docs: unknown[];
+    book_docs?: unknown[];
+    use_vyparcraft_books?: boolean;
+    carry_forward?: unknown[];
+    tolerance?: number;
+  }) =>
+    request<import('../server/gstRecon').ReconResult>('/api/gst-recon/run', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  listReconSessions: (companyId: number) =>
+    request<Array<{ id: number; name: string; period_from: string; period_to: string; updated_at: string }>>(
+      `/api/gst-recon/sessions?companyId=${companyId}`,
+    ),
+  getReconSession: (id: number) =>
+    request<{ id: number; name: string; period_from: string; period_to: string; payload: Record<string, unknown> }>(
+      `/api/gst-recon/sessions/${id}`,
+    ),
+  saveReconSession: (data: {
+    id?: number;
+    company_id: number;
+    name: string;
+    period_from?: string;
+    period_to?: string;
+    payload: unknown;
+  }) => request<{ id: number }>('/api/gst-recon/sessions', { method: 'POST', body: JSON.stringify(data) }),
+  deleteReconSession: (id: number) =>
+    request<{ ok: boolean }>(`/api/gst-recon/sessions/${id}`, { method: 'DELETE' }),
+
+  exportReconExcel: async (data: {
+    company_id: number;
+    kind: 'full' | 'mismatches' | 'vendor' | 'all_vendors';
+    vendor_gstin?: string;
+    result: unknown;
+    manual?: Record<string, 'matched' | 'unmatched'>;
+    period_from?: string;
+    period_to?: string;
+    source_type?: string;
+  }): Promise<{ blob: Blob; filename: string }> => {
+    const res = await fetch('/api/gst-recon/export.xlsx', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ error: res.statusText }));
+      throw new Error(err.error || 'Excel export failed');
+    }
+    const disposition = res.headers.get('Content-Disposition') || '';
+    const filename = disposition.match(/filename="([^"]+)"/)?.[1] || 'gst-recon.xlsx';
+    return { blob: await res.blob(), filename };
+  },
+  getReconEmailSettings: (companyId: number) =>
+    request<{
+      presets: Record<string, { label: string; host?: string; port?: number; security?: string; note: string }>;
+      settings: {
+        host: string;
+        port: number;
+        security: 'starttls' | 'tls' | 'none';
+        username: string;
+        password: string;
+        has_password: boolean;
+        from_name: string;
+        from_email: string;
+      } | null;
+      vendor_emails: Record<string, string>;
+    }>(`/api/gst-recon/email-settings?companyId=${companyId}`),
+  saveReconEmailSettings: (data: {
+    company_id: number;
+    host: string;
+    port: number;
+    security: 'starttls' | 'tls' | 'none';
+    username: string;
+    password: string;
+    from_name: string;
+    from_email: string;
+  }) =>
+    request<{ ok: boolean; has_password: boolean }>('/api/gst-recon/email-settings', {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    }),
+  testReconEmail: (companyId: number, to?: string) =>
+    request<{ ok: boolean; to: string }>('/api/gst-recon/email-test', {
+      method: 'POST',
+      body: JSON.stringify({ company_id: companyId, to }),
+    }),
+  sendVendorEmails: (data: {
+    company_id: number;
+    result: unknown;
+    manual?: Record<string, 'matched' | 'unmatched'>;
+    period_from?: string;
+    period_to?: string;
+    source_type?: string;
+    vendors: Array<{ supplier_gstin: string; email: string }>;
+  }) =>
+    request<{
+      ok: boolean;
+      sent: number;
+      failed: number;
+      outcomes: Array<{ supplier_gstin: string; email: string; ok: boolean; error?: string }>;
+    }>('/api/gst-recon/send-vendor-emails', { method: 'POST', body: JSON.stringify(data) }),
+
   getUsers: (companyId: number) => request<AppUser[]>(`/api/users?companyId=${companyId}`),
   createUser: (data: Partial<AppUser>) =>
     request<AppUser>('/api/users', { method: 'POST', body: JSON.stringify(data) }),
