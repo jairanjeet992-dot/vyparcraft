@@ -23,8 +23,8 @@ Designed for Indian SMEs, wholesalers, retailers, pharmacies, freelancers, and *
 | **Credit / Debit Note Matching** | Dedicated **Original Invoice/Bill Ref No. & Date** + 1-click Return conversion | Often manual |
 | **GSTR-1 Pre-Filing Errors Bar** | Live checks (`Business`, `Item`, `Party`, `Invoice`) + **Summary & Transaction View** | Basic or CSV-only on base tiers |
 | **GSTR-1 / 2B / 3B / 4 / 9** | Full JSON Export, **GSTR-2B 4-way Reconciliation**, HSN Table 12 CSV, Tally XML | GSTR-2B recon & JSON locked to premium plans |
-| **Bill & Bank Import** | **Multi-format bank statement import** (PDF/Excel/CSV/TSV/TXT, any bank layout), purchase/sale register import, text-PDF bill + e-invoice QR parsing; photo/scan OCR only via built-in Windows OCR (see Limitations) | Add-on paid modules |
-| **Accountant Automation** | Tally XML export/import, marketplace settlement import, multi-client dashboard + due dates, GSTR validation, notice tracker, 26AS/AIS match, cash warnings, month-end checklist | Add-on paid modules |
+| **Bill & Bank Import** | **Multi-format bank statement import** (PDF/Excel/CSV/TSV/TXT, any bank layout), purchase/sale register import, text-PDF bill + e-invoice QR parsing, bill photo OCR with editable review fields (see Limitations) | Add-on paid modules |
+| **Accountant Automation** | Tally XML export/import + direct push to TallyPrime (localhost:9000), marketplace settlement import, multi-client dashboard + due dates, document collection with WhatsApp one-click reminders, GSTR validation, notice tracker, 26AS/AIS match, cash warnings, month-end checklist | Add-on paid modules |
 | **TDS / TCS & Income Tax** | Sec `194C/194J/206C(1H)` + **ITR-4 (44AD/44ADA) Old vs New + 234B/C** estimator | External / CA add-on |
 | **Post-Save Print Studio** | Instant preview with **Classic / Tally / Landscape** & **80mm/58mm Thermal** receipts, UPI/IRN QR, Signatory & Watermark | Limited to 2–3 templates on paid tiers |
 | **Settings-to-Form Wiring** | **11 Settings Tabs** live-controlling Invoice columns (`MRP`, `Batch`, `Exp/Mfg`, `Serial`, `Free Qty`, `RCM`, `TCS/TDS`) | Fixed forms |
@@ -62,10 +62,10 @@ Designed for Indian SMEs, wholesalers, retailers, pharmacies, freelancers, and *
 ### 6. Accountant Automation (Accountant Tools)
 Open **Grow Your Business → Accountant Tools**. Every import below is shown for your review first — nothing is posted automatically.
 
-- **Bill Import**: Import a purchase or sales **register** (Excel/CSV/TSV/TXT) with auto-detected columns and **mapping memory** (confirmed mappings are remembered). Rows are checked for **duplicates, GSTIN validity, and GSTR-2B presence** before posting. A single bill can also be read from a **text-based PDF** or an **e-invoice QR** payload; scanned/photo bills follow the OCR limitation below.
-- **Tally XML Export & Import**: Export masters (party ledgers with GSTIN, stock items with HSN/GST rates) and sale/purchase vouchers as Tally XML, and import Tally XML masters/vouchers back in (unsupported voucher types, e.g. journals, are reported as unsupported rather than silently dropped).
+- **Bill Import**: Import a purchase or sales **register** (Excel/CSV/TSV/TXT) with auto-detected columns and **mapping memory** (confirmed mappings are remembered). Rows are checked for **duplicates, GSTIN validity, and GSTR-2B presence** before posting. A single bill can also be read from a **text-based PDF** or an **e-invoice QR** payload, and a **bill photo** can be read with OCR (Windows built-in OCR, or tesseract.js elsewhere) into **editable review fields** — fields that could not be read stay blank with a warning, nothing is guessed and nothing is posted from the OCR screen.
+- **Tally XML Export & Import + Direct Push**: Export masters (party ledgers with GSTIN, stock items with HSN/GST rates) and sale/purchase vouchers as Tally XML, and import Tally XML masters/vouchers back in (unsupported voucher types, e.g. journals, are reported as unsupported rather than silently dropped). If TallyPrime is open with its HTTP server on (default `http://localhost:9000`), **Test Connection** lists the open Tally companies and **Push Masters / Vouchers / Both** sends the same data directly — created/altered/error counts and Tally's own error messages are shown, and a switched-off Tally is reported clearly instead of failing silently.
 - **E-Commerce Settlement Import**: Import marketplace settlement files (Amazon/Flipkart/Meesho/other, Excel/CSV) with column auto-detection; taxable value and tax split are derived, and warnings flag net-payout mismatches and missing buyer state.
-- **Client Dashboard & Due Dates**: Multi-client dashboard (vouchers, net GST, next due date, pending work per client), a **due-date calendar**, and a per-client **document checklist** with a ready-to-send **WhatsApp message template** asking the client for missing documents.
+- **Client Dashboard & Due Dates**: Multi-client dashboard (vouchers, net GST, next due date, pending work per client), a **due-date calendar**, a per-client **document checklist** with a ready-to-send **WhatsApp message template**, and **document collection**: per-client checklist (pending/received/not-applicable) with a due date, **today's reminders** (7/3/1/0 days before due, plus overdue), and a **one-click WhatsApp button per client** that opens WhatsApp with a ready Hinglish message asking for the pending documents. Sending is manual — see Limitations for auto-send.
 - **GSTR Validation**: Pre-filing validation checks over GSTR data before you export/file.
 - **Notice Tracker**: Track GST / Income Tax / TDS notices with reference/DIN, section, period, amount, reply due date and status (`Open / Replied / Hearing / Closed`).
 - **26AS / AIS TDS Match**: Import Form 26AS / AIS credits (Excel/CSV, columns auto-detected) and match them against your books by amount + party; amount-only matches are marked "possible", unmatched credits are flagged.
@@ -87,15 +87,17 @@ Reference numbers from the built-in sample statements used by the test suite (`s
 | SBI-style CSV (`Txn Date, Description, Debit, Credit, Balance`) | 11 | ₹94,537 | ₹91,240 | ₹1,00,000 | ₹96,703 | The repeated ₹7,500 IMPS credit (15/12/2026) is flagged as a duplicate and left unselected |
 | HDFC-style CSV (`Date, Narration, Withdrawal Amt., Deposit Amt., Closing Balance`) | 6 | ₹34,900 | ₹71,250 | ₹25,000 | ₹61,350 | Withdrawal/Deposit headers auto-detected |
 
-Then open **Grow Your Business → Accountant Tools** and try each tab: **Bill Import** (register Excel/CSV, text-PDF bill, QR), **Tally & E-Commerce** (Tally XML export/import, marketplace settlement file), **Client Work & Due Dates** (dashboard, due dates, document checklist/WhatsApp template, GSTR validation, notice tracker), and **Smart Checks** (26AS/AIS import + match, cash/cheque warnings, month-end checklist).
+Then open **Grow Your Business → Accountant Tools** and try each tab: **Bill Import** (register Excel/CSV, text-PDF bill, bill photo OCR, QR), **Tally & E-Commerce** (Tally direct push + XML export/import, marketplace settlement file), **Client Work & Due Dates** (dashboard, due dates, document checklist/WhatsApp template, document collection reminders, GSTR validation, notice tracker), and **Smart Checks** (26AS/AIS import + match, cash/cheque warnings, month-end checklist).
 
-To verify the code itself: `npm test` (116 tests), `npm run typecheck`, `npm run build` — see Verification & Build Scripts below. See [CHANGELOG.md](CHANGELOG.md) for what changed and when.
+To verify the code itself: `npm test` (177 tests), `npm run typecheck`, `npm run build` — see Verification & Build Scripts below. See [CHANGELOG.md](CHANGELOG.md) for what changed and when.
 
 ---
 
 ## Limitations (please read before relying on it)
 
-- **Scanned/photo bill OCR**: Text-based PDF bills, Excel/CSV registers and e-invoice QR text work everywhere. Photo/scan OCR works **only on Windows** (built-in Windows OCR on that computer); on other systems it needs a **paid OCR service, which is not connected** — the app says "Needs OCR" and does not invent bill data.
+- **Bill photo OCR**: Text-based PDF bills, Excel/CSV registers and e-invoice QR text work everywhere. Photo OCR uses the **built-in Windows OCR on Windows** and **tesseract.js** on other systems (first use downloads the English OCR data once, then it works offline from cache; set `VYPARCRAFT_OCR_ENGINE=off` to disable, or `VYPARCRAFT_OCR_LANG_PATH` for a local language-data folder). OCR only fills an **editable review screen** — unreadable photos report "unreadable"/"needs_ocr" and no bill data is invented or auto-posted. Handwritten bills and poor photos will still read badly; always check every field.
+- **Tally direct push**: Needs TallyPrime running with its HTTP server enabled (Gateway of Tally → F1 Help → Settings → Connectivity → TallyPrime acts as Server, port 9000), reachable from the computer running the VyparCraft server (localhost or private LAN only — public hosts are rejected). The company must be open in Tally; push results are whatever Tally reports (created/altered/errors), so check Tally after a partial/error push before re-pushing.
+- **WhatsApp reminders are one-click manual, not auto-send**: The document-collection WhatsApp button only opens `wa.me` with the message ready — you press Send. True auto-send needs the official **WhatsApp Business Platform / Cloud API** (Meta Business account, registered WhatsApp Business number, approved message templates, per-message pricing), which is **not connected**.
 - **E-Invoice / E-Way Bill**: **JSON export + manual entry only.** You upload the IRP JSON on the official portal and paste the IRN/Ack (and E-Way Bill number) back in. No GSP account/API auto-sync yet, and no IRN/EWB numbers are generated locally.
 - **Live hosting**: **Not available yet.** VyparCraft currently runs locally/offline (web app on your own machine + local SQLite, or the Electron desktop shell). There is no hosted/cloud version, no multi-user login/auth for internet deployment, and the SQLite file database is not suited to serverless hosting as-is — do not expose it directly to the internet.
 - **Review before posting**: Import suggestions (ledgers, matches, warnings) are aids, not guarantees. Always review imported rows, tax figures and warnings before posting or filing, and verify statutory filings with your CA and the official portals.
@@ -135,7 +137,7 @@ npm run dev
 
 ```bash
 npm run typecheck   # TypeScript strict type checking (noEmit)
-npm test            # 116 tests: GST engine/recon, bank & bill import, Tally/e-commerce, CA practice, smart checks & full API E2E
+npm test            # 177 tests: GST engine/recon, bank & bill import, bill photo OCR, Tally XML/push + e-commerce, CA practice, document collection, smart checks & full API E2E
 npm run build       # Production frontend bundle (dist/)
 ```
 

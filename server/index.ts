@@ -93,6 +93,27 @@ import {
   validateGstr,
   whatsappDocRequestTemplate,
 } from './caPractice.ts';
+import { pushCombined, pushMasters, pushVouchers, testConnection } from './tallyPush.ts';
+import { billOcrCapability, ocrBillImage } from './billOcr.ts';
+import {
+  WHATSAPP_AUTO_SEND_NOTE,
+  WHATSAPP_DELIVERY_MODE,
+  assertPeriod,
+  buildWhatsAppLink,
+  buildWhatsAppMessage,
+  createChecklist,
+  documentLabel,
+  groupIntoChecklists,
+  isValidIsoDate,
+  normalizeDocumentType,
+  pendingItems,
+  remindersForToday,
+  setItemStatus,
+  summarizeByClient,
+  summarizeChecklist,
+  type DocChecklistItem,
+  type DocumentStatus,
+} from './docCollection.ts';
 import {
   cashWarnings,
   cashWithdrawalWarnings,
@@ -3775,21 +3796,66 @@ app.post('/api/bill-import/parse-qr', (req, res) => {
   res.json({ ...result.data, note: 'QR details decoded from the pasted text. The digital signature was not verified — match with the printed bill before posting.' });
 });
 
-app.get('/api/bill-import/ocr-status', (_req, res) => {
-  res.json(ocrCapability());
+app.get('/api/bill-import/ocr-status', async (_req, res) => {
+  // Photo OCR capability now includes tesseract.js (all platforms), not
+  // only the Windows built-in OCR — see server/billOcr.ts.
+  res.json(await billOcrCapability());
+});
+
+// Bill photo OCR: image -> review fields. Nothing is posted to books here;
+// the caller must show the editable review screen first. Honest states:
+// ok (fields read) / unreadable (photo unclear) / needs_ocr (no engine).
+const BILL_OCR_MAX_BYTES = 10 * 1024 * 1024;
+app.post('/api/bill-ocr', async (req, res) => {
+  try {
+    const { company_id, file_base64, data_base64, file_name } = req.body as {
+      company_id: number;
+      file_base64?: string;
+      data_base64?: string;
+      file_name?: string;
+    };
+    const companyId = Number(company_id);
+    const company = db.prepare('SELECT id FROM companies WHERE id = ?').get(companyId);
+    if (!company) {
+      res.status(404).json({ error: 'Company not found', code: 'company_not_found' });
+      return;
+    }
+    const raw = String(file_base64 || data_base64 || '');
+    const clean = raw.includes(',') ? raw.split(',')[1] : raw;
+    if (!clean) {
+      res.status(400).json({ error: 'Please choose a bill photo (PNG/JPG/WebP, max 10 MB).', code: 'bad_file' });
+      return;
+    }
+    // Reject oversize before decoding: base64 is ~4/3 the byte size.
+    if (clean.length > Math.ceil((BILL_OCR_MAX_BYTES * 4) / 3) + 1024) {
+      res.status(413).json({ error: 'Bill photo is too large (max 10 MB). Please upload a smaller photo.', code: 'file_too_large' });
+      return;
+    }
+    const buf = Buffer.from(clean, 'base64');
+    if (buf.length === 0) {
+      res.status(400).json({ error: 'Please choose a bill photo (PNG/JPG/WebP, max 10 MB).', code: 'bad_file' });
+      return;
+    }
+    if (buf.length > BILL_OCR_MAX_BYTES) {
+      res.status(413).json({ error: 'Bill photo is too large (max 10 MB). Please upload a smaller photo.', code: 'file_too_large' });
+      return;
+    }
+    const result = await ocrBillImage(buf);
+    res.json({ company_id: companyId, file_name: String(file_name || 'bill-photo'), ...result });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message || 'Bill photo OCR failed', code: 'ocr_failed' });
+  }
 });
 
 // --- Phase 3: Tally XML export (masters + vouchers) and import ---
-app.get('/api/tally/export', (req, res) => {
-  const companyId = Number(req.query.companyId);
-  const kind = String(req.query.kind || 'both');
-  const from = String(req.query.from || '');
-  const to = String(req.query.to || '');
-  const company = db.prepare('SELECT * FROM companies WHERE id = ?').get(companyId) as unknown as Company | undefined;
-  if (!company) {
-    res.status(404).json({ error: 'Company not found' });
-    return;
-  }
+
+/**
+ * Load one company's Tally masters + vouchers from the DB. Every query is
+ * scoped by company_id (company isolation) and vouchers honour the optional
+ * from/to date range. Shared by XML export and direct Tally push so both
+ * send exactly the same data.
+ */
+function loadTallyData(companyId: number, from = '', to = '') {
   const parties = db.prepare('SELECT name, type, gstin, state_name, opening_balance FROM parties WHERE company_id = ?').all(companyId) as Array<{
     name: string;
     type: string;
@@ -3832,7 +3898,20 @@ app.get('/api/tally/export', (req, res) => {
     notes: string;
   }>;
   vouchers.push(...payRows.map((p) => paymentToTallyVoucher(p)));
+  return { parties, items, vouchers, invoice_count: invRows.length, payment_count: payRows.length };
+}
 
+app.get('/api/tally/export', (req, res) => {
+  const companyId = Number(req.query.companyId);
+  const kind = String(req.query.kind || 'both');
+  const from = String(req.query.from || '');
+  const to = String(req.query.to || '');
+  const company = db.prepare('SELECT * FROM companies WHERE id = ?').get(companyId) as unknown as Company | undefined;
+  if (!company) {
+    res.status(404).json({ error: 'Company not found' });
+    return;
+  }
+  const { parties, items, vouchers } = loadTallyData(companyId, from, to);
   const xml =
     kind === 'masters'
       ? buildTallyMastersXml(company.name, parties, items)
@@ -3842,6 +3921,124 @@ app.get('/api/tally/export', (req, res) => {
   res.setHeader('Content-Type', 'application/xml');
   res.setHeader('Content-Disposition', `attachment; filename="tally-${kind}-${companyId}.xml"`);
   res.send(xml);
+});
+
+// --- TallyPrime direct push (HTTP XML, default http://localhost:9000) ---
+// Tally must be reachable from the computer running this VyparCraft server.
+// Outcomes are returned with HTTP 200 + ok/status (like needs_ocr) so the UI
+// can show the exact state: ok / tally_off / http_error / tally_error /
+// invalid_url. rawResponse is never sent to the client.
+app.post('/api/tally/test', async (req, res) => {
+  const { url } = req.body as { url?: string };
+  const result = await testConnection(url ? String(url) : undefined);
+  res.json({
+    ok: result.ok,
+    status: result.status,
+    url: result.url,
+    http_status: result.httpStatus,
+    companies: result.companies,
+    line_errors: result.lineErrors,
+    message: result.message,
+    error_code: result.errorCode,
+  });
+});
+
+app.post('/api/tally/push', async (req, res) => {
+  const { company_id, url, tally_company, kind, from, to } = req.body as {
+    company_id: number;
+    url?: string;
+    tally_company?: string;
+    kind?: string;
+    from?: string;
+    to?: string;
+  };
+  const companyId = Number(company_id);
+  const company = db.prepare('SELECT * FROM companies WHERE id = ?').get(companyId) as unknown as Company | undefined;
+  if (!company) {
+    res.status(404).json({ error: 'Company not found', code: 'company_not_found' });
+    return;
+  }
+  const pushKind = String(kind || 'combined');
+  if (!['masters', 'vouchers', 'combined'].includes(pushKind)) {
+    res.status(400).json({ error: 'kind must be masters, vouchers or combined', code: 'bad_kind' });
+    return;
+  }
+  const fromDate = String(from || '');
+  const toDate = String(to || '');
+  if ((fromDate && !isValidIsoDate(fromDate)) || (toDate && !isValidIsoDate(toDate)) || (fromDate && toDate && fromDate > toDate)) {
+    res.status(400).json({ error: 'from/to must be real dates (YYYY-MM-DD) with from on or before to', code: 'bad_date_range' });
+    return;
+  }
+  const tallyCompany = String(tally_company || '').trim() || company.name;
+  const { parties, items, vouchers, invoice_count, payment_count } = loadTallyData(companyId, fromDate, toDate);
+  const sent = {
+    parties: pushKind === 'vouchers' ? 0 : parties.length,
+    items: pushKind === 'vouchers' ? 0 : items.length,
+    invoices: pushKind === 'masters' ? 0 : invoice_count,
+    payments: pushKind === 'masters' ? 0 : payment_count,
+    vouchers: pushKind === 'masters' ? 0 : vouchers.length,
+  };
+  const nothingToPush =
+    (pushKind === 'masters' && parties.length + items.length === 0) ||
+    (pushKind === 'vouchers' && vouchers.length === 0) ||
+    (pushKind === 'combined' && parties.length + items.length + vouchers.length === 0);
+  if (nothingToPush) {
+    res.json({
+      ok: false,
+      status: 'nothing_to_push',
+      kind: pushKind,
+      tally_company: tallyCompany,
+      url: String(url || 'http://localhost:9000'),
+      sent,
+      counts: { created: 0, altered: 0, deleted: 0, ignored: 0, cancelled: 0, errors: 0, exceptions: 0, last_vch_id: '' },
+      line_errors: [],
+      error_code: '',
+      http_status: null,
+      message:
+        pushKind === 'vouchers'
+          ? 'Is date range me koi voucher nahi hai — Tally ko kuch bheja hi nahi gaya. (No vouchers in this date range; nothing was sent to Tally.)'
+          : 'Is company me bhejne ke liye kuch nahi hai — Tally ko kuch bheja hi nahi gaya. (Nothing to push for this company; nothing was sent to Tally.)',
+    });
+    return;
+  }
+  const tallyUrl = url ? String(url) : undefined;
+  const result =
+    pushKind === 'masters'
+      ? await pushMasters(tallyUrl, tallyCompany, parties, items)
+      : pushKind === 'vouchers'
+        ? await pushVouchers(tallyUrl, tallyCompany, vouchers)
+        : await pushCombined(tallyUrl, tallyCompany, parties, items, vouchers);
+  if (result.status !== 'invalid_url') {
+    logAudit(
+      companyId,
+      'TALLY_PUSH',
+      'company',
+      companyId,
+      `Tally push (${pushKind}) to "${tallyCompany}" at ${result.url}: ${result.status}, ${result.created} created, ${result.altered} altered, ${result.errors} error(s)`,
+    );
+  }
+  res.json({
+    ok: result.ok,
+    status: result.status,
+    kind: pushKind,
+    tally_company: tallyCompany,
+    url: result.url,
+    sent,
+    counts: {
+      created: result.created,
+      altered: result.altered,
+      deleted: result.deleted,
+      ignored: result.ignored,
+      cancelled: result.cancelled,
+      errors: result.errors,
+      exceptions: result.exceptions,
+      last_vch_id: result.lastVchId,
+    },
+    line_errors: result.lineErrors,
+    error_code: result.errorCode,
+    http_status: result.httpStatus,
+    message: result.message,
+  });
 });
 
 app.post('/api/tally/import/parse', (req, res) => {
@@ -4442,6 +4639,397 @@ app.get('/api/ca/doc-request-template', (req, res) => {
       nextDue: nextDue ? { label: nextDue.label, due_date: nextDue.due_date } : null,
     }),
     note: 'Text only — copy and send it yourself on WhatsApp. Nothing is sent automatically.',
+  });
+});
+
+
+// --- Document collection: per-client checklist + WhatsApp reminders ---
+// Company = client. Nothing is auto-sent: responses carry a ready Hinglish
+// message + one-click wa.me link a human opens and sends (see
+// WHATSAPP_AUTO_SEND_NOTE). Rows live in doc_collection_items; the older
+// doc_checklists table (Phase 4 dashboard) is kept in sync both ways so the
+// two screens never disagree.
+
+interface DocCollectionRow {
+  id: number;
+  company_id: number;
+  period: string;
+  doc_type: string;
+  label: string;
+  status: string;
+  received_date: string | null;
+  note: string;
+  due_date: string | null;
+  phone: string;
+}
+
+function docRowToItem(company: Company, row: DocCollectionRow): DocChecklistItem {
+  return {
+    client_id: company.id,
+    client_name: company.name,
+    phone: row.phone || company.phone || null,
+    period: row.period,
+    doc_type: normalizeDocumentType(row.doc_type),
+    label: row.label || documentLabel(row.doc_type),
+    status: (['pending', 'received', 'not_applicable'].includes(row.status) ? row.status : 'pending') as DocumentStatus,
+    received_date: row.status === 'received' ? row.received_date : null,
+    note: row.note || '',
+    due_date: row.due_date || null,
+  };
+}
+
+function loadDocCollectionItems(company: Company, period: string): DocChecklistItem[] {
+  const rows = db
+    .prepare('SELECT * FROM doc_collection_items WHERE company_id = ? AND period = ? ORDER BY id ASC')
+    .all(company.id, period) as unknown as DocCollectionRow[];
+  return rows.map((r) => docRowToItem(company, r));
+}
+
+function upsertDocCollectionItem(companyId: number, item: DocChecklistItem, phone: string) {
+  db.prepare(
+    `INSERT INTO doc_collection_items (company_id, period, doc_type, label, status, received_date, note, due_date, phone, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+     ON CONFLICT(company_id, period, doc_type)
+     DO UPDATE SET label = excluded.label, status = excluded.status, received_date = excluded.received_date,
+       note = excluded.note, due_date = excluded.due_date, phone = excluded.phone, updated_at = datetime('now')`,
+  ).run(
+    companyId,
+    item.period,
+    item.doc_type,
+    item.label,
+    item.status,
+    item.received_date,
+    item.note || '',
+    item.due_date,
+    phone || '',
+  );
+}
+
+/** Default collection due date: the period's GSTR-3B/CMP-08 due date, else the 20th of next month. */
+function defaultDocDueDate(company: Company, period: string): string {
+  const [y, m] = period.split('-').map(Number);
+  const periodEnd = `${period}-${String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, '0')}`;
+  const gstDue = dueDatesForCompany(company, `${period}-01`, 4)
+    .filter((d) => (d.type === 'GSTR3B' || d.type === 'CMP08') && d.due_date > periodEnd)
+    .sort((a, b) => a.due_date.localeCompare(b.due_date))[0];
+  if (gstDue) return gstDue.due_date;
+  const next = new Date(Date.UTC(y, m, 20)); // month index m = next month
+  return next.toISOString().slice(0, 10);
+}
+
+/**
+ * Make sure a checklist exists for company+period (creating it from the
+ * company's settings on first use, seeded from the legacy doc_checklists
+ * statuses so earlier work is not lost), applying any explicit due date /
+ * phone / document types. Existing statuses are always preserved.
+ */
+function ensureDocCollection(
+  company: Company,
+  period: string,
+  opts: { dueDate?: string | null; phone?: string; documentTypes?: string[] } = {},
+): DocChecklistItem[] {
+  const existing = loadDocCollectionItems(company, period);
+  const phone = opts.phone !== undefined ? opts.phone : existing.find((i) => i.phone)?.phone || company.phone || '';
+  if (existing.length > 0 && !opts.documentTypes?.length && opts.dueDate === undefined && opts.phone === undefined) {
+    return existing;
+  }
+  let seed = existing;
+  if (existing.length === 0) {
+    // First creation: carry over Phase 4 checklist statuses (received/na).
+    const legacy = db
+      .prepare('SELECT doc_key, status, note FROM doc_checklists WHERE company_id = ? AND period = ?')
+      .all(company.id, period) as Array<{ doc_key: string; status: string; note: string }>;
+    seed = legacy.flatMap((r) => {
+      try {
+        const docType = normalizeDocumentType(r.doc_key);
+        const status: DocumentStatus = r.status === 'received' ? 'received' : r.status === 'na' ? 'not_applicable' : 'pending';
+        return [
+          {
+            client_id: company.id,
+            client_name: company.name,
+            phone: phone || null,
+            period,
+            doc_type: docType,
+            label: documentLabel(docType),
+            status,
+            // Legacy rows have no received date — keep it null rather than
+            // inventing a day the document arrived.
+            received_date: null,
+            note: r.note || '',
+            due_date: null,
+          } satisfies DocChecklistItem,
+        ];
+      } catch {
+        return [];
+      }
+    });
+  }
+  const checklist = createChecklist({
+    client: { id: company.id, name: company.name, phone: phone || null },
+    period,
+    dueDate: opts.dueDate !== undefined ? opts.dueDate : existing.find((i) => i.due_date)?.due_date || defaultDocDueDate(company, period),
+    documentTypes: opts.documentTypes?.length ? opts.documentTypes : undefined,
+    companySettings: company,
+    existing: seed,
+  });
+  for (const item of checklist.items) upsertDocCollectionItem(company.id, item, phone);
+  syncLegacyDocChecklist(company, period, checklist.items);
+  return loadDocCollectionItems(company, period);
+}
+
+/** Keep the Phase 4 doc_checklists + portfolio doc flags in sync. */
+function syncLegacyDocChecklist(company: Company, period: string, items: DocChecklistItem[]) {
+  const upsert = db.prepare(
+    `INSERT INTO doc_checklists (company_id, period, doc_key, label, status, note, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
+     ON CONFLICT(company_id, period, doc_key)
+     DO UPDATE SET label = excluded.label, status = excluded.status, note = excluded.note, updated_at = datetime('now')`,
+  );
+  for (const item of items) {
+    if (item.doc_type === 'gst_data') continue; // no legacy key for this one
+    upsert.run(
+      company.id,
+      period,
+      item.doc_type,
+      item.label,
+      item.status === 'not_applicable' ? 'na' : item.status,
+      item.note || '',
+    );
+  }
+  const flag = (key: string) => (items.find((d) => d.doc_type === key)?.status === 'received' ? 1 : 0);
+  db.prepare(
+    `INSERT INTO client_compliance (company_id, period, docs_sales, docs_purchase, docs_bank, docs_gstr2b, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
+     ON CONFLICT(company_id, period) DO UPDATE SET
+       docs_sales = excluded.docs_sales, docs_purchase = excluded.docs_purchase,
+       docs_bank = excluded.docs_bank, docs_gstr2b = excluded.docs_gstr2b, updated_at = datetime('now')`,
+  ).run(company.id, period, flag('sales'), flag('purchase'), flag('bank'), flag('gstr2b'));
+}
+
+function docCollectionPayload(company: Company, period: string, items: DocChecklistItem[]) {
+  const phone = items.find((i) => i.phone)?.phone || company.phone || '';
+  const dueDate = items.find((i) => i.due_date)?.due_date || null;
+  const pending = pendingItems(items);
+  const message = buildWhatsAppMessage({
+    clientName: company.name,
+    period,
+    pendingItems: pending,
+    dueDate,
+  });
+  let whatsappLink: string | null = null;
+  let phoneError: string | null = null;
+  try {
+    whatsappLink = buildWhatsAppLink(phone, message);
+  } catch (err) {
+    phoneError = err instanceof Error ? err.message : String(err);
+  }
+  return {
+    company_id: company.id,
+    company_name: company.name,
+    period,
+    period_label: periodLabel(period),
+    due_date: dueDate,
+    phone,
+    items,
+    summary: summarizeChecklist(items),
+    whatsapp: { message, link: whatsappLink, phone_error: phoneError, delivery_mode: WHATSAPP_DELIVERY_MODE },
+    auto_send_note: WHATSAPP_AUTO_SEND_NOTE,
+  };
+}
+
+function parseDocPeriod(raw: unknown): string | null {
+  const period = String(raw || new Date().toISOString().slice(0, 7));
+  try {
+    return assertPeriod(period);
+  } catch {
+    return null;
+  }
+}
+
+app.get('/api/doc-collection', (req, res) => {
+  const companyId = Number(req.query.company_id ?? req.query.companyId);
+  const period = parseDocPeriod(req.query.period);
+  if (!period) {
+    res.status(400).json({ error: 'period must be YYYY-MM, e.g. 2026-12', code: 'bad_period' });
+    return;
+  }
+  const company = db.prepare('SELECT * FROM companies WHERE id = ?').get(companyId) as unknown as Company | undefined;
+  if (!company) {
+    res.status(404).json({ error: 'Company not found', code: 'company_not_found' });
+    return;
+  }
+  const items = ensureDocCollection(company, period);
+  res.json(docCollectionPayload(company, period, items));
+});
+
+app.post('/api/doc-collection', (req, res) => {
+  const { company_id, period: rawPeriod, due_date, phone, document_types } = req.body as {
+    company_id: number;
+    period?: string;
+    due_date?: string | null;
+    phone?: string;
+    document_types?: string[];
+  };
+  const companyId = Number(company_id);
+  const period = parseDocPeriod(rawPeriod);
+  if (!period) {
+    res.status(400).json({ error: 'period must be YYYY-MM, e.g. 2026-12', code: 'bad_period' });
+    return;
+  }
+  const company = db.prepare('SELECT * FROM companies WHERE id = ?').get(companyId) as unknown as Company | undefined;
+  if (!company) {
+    res.status(404).json({ error: 'Company not found', code: 'company_not_found' });
+    return;
+  }
+  if (due_date !== undefined && due_date !== null && due_date !== '' && !isValidIsoDate(String(due_date))) {
+    res.status(400).json({ error: 'due_date must be a real date (YYYY-MM-DD)', code: 'bad_due_date' });
+    return;
+  }
+  try {
+    const items = ensureDocCollection(company, period, {
+      dueDate: due_date === undefined ? undefined : due_date ? String(due_date) : null,
+      phone: phone === undefined ? undefined : String(phone).trim(),
+      documentTypes: Array.isArray(document_types) && document_types.length ? document_types.map(String) : undefined,
+    });
+    logAudit(companyId, 'DOC_COLLECTION', 'client_compliance', companyId, `Updated document collection checklist for ${period}`);
+    res.json(docCollectionPayload(company, period, items));
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message || 'Could not save document checklist', code: 'bad_request' });
+  }
+});
+
+app.post('/api/doc-collection/status', (req, res) => {
+  const { company_id, period: rawPeriod, doc_type, status, received_date, note, phone, due_date } = req.body as {
+    company_id: number;
+    period?: string;
+    doc_type?: string;
+    status?: string;
+    received_date?: string;
+    note?: string;
+    phone?: string;
+    due_date?: string | null;
+  };
+  const companyId = Number(company_id);
+  const period = parseDocPeriod(rawPeriod);
+  if (!period) {
+    res.status(400).json({ error: 'period must be YYYY-MM, e.g. 2026-12', code: 'bad_period' });
+    return;
+  }
+  const company = db.prepare('SELECT * FROM companies WHERE id = ?').get(companyId) as unknown as Company | undefined;
+  if (!company) {
+    res.status(404).json({ error: 'Company not found', code: 'company_not_found' });
+    return;
+  }
+  const nextStatus: DocumentStatus | null =
+    status === 'received' || status === 'pending'
+      ? status
+      : status === 'not_applicable' || status === 'na'
+        ? 'not_applicable'
+        : null;
+  if (!nextStatus) {
+    res.status(400).json({ error: 'status must be received, pending or not_applicable', code: 'bad_status' });
+    return;
+  }
+  let docType;
+  try {
+    docType = normalizeDocumentType(String(doc_type || ''));
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message, code: 'bad_doc_type' });
+    return;
+  }
+  if (received_date && !isValidIsoDate(String(received_date))) {
+    res.status(400).json({ error: 'received_date must be a real date (YYYY-MM-DD)', code: 'bad_received_date' });
+    return;
+  }
+  if (due_date !== undefined && due_date !== null && due_date !== '' && !isValidIsoDate(String(due_date))) {
+    res.status(400).json({ error: 'due_date must be a real date (YYYY-MM-DD)', code: 'bad_due_date' });
+    return;
+  }
+  const items = ensureDocCollection(company, period, {
+    dueDate: due_date === undefined ? undefined : due_date ? String(due_date) : null,
+    phone: phone === undefined ? undefined : String(phone).trim(),
+  });
+  const current = items.find((i) => i.doc_type === docType);
+  if (!current) {
+    res.status(404).json({ error: `Document type "${docType}" is not on this client's checklist for ${period}`, code: 'doc_not_on_checklist' });
+    return;
+  }
+  const today = new Date().toISOString().slice(0, 10);
+  const updated = setItemStatus(current, nextStatus, {
+    receivedDate: received_date ? String(received_date) : undefined,
+    today,
+    note: note === undefined ? undefined : String(note),
+  });
+  const phoneToStore = phone === undefined ? current.phone || company.phone || '' : String(phone).trim();
+  upsertDocCollectionItem(companyId, updated, phoneToStore);
+  const nextItems = loadDocCollectionItems(company, period);
+  syncLegacyDocChecklist(company, period, nextItems);
+  logAudit(companyId, 'DOC_COLLECTION', 'client_compliance', companyId, `Document "${updated.label}" marked ${nextStatus} for ${period}`);
+  res.json(docCollectionPayload(company, period, nextItems));
+});
+
+// Aaj ke reminders across all clients (or one company_id), plus a per-client
+// summary for the requested period with a WhatsApp button for every client.
+// Overdue pending checklists are included by default (include_overdue=0 to
+// see only the exact 7/3/1/0-day schedule).
+app.get('/api/doc-collection/reminders/today', (req, res) => {
+  const period = parseDocPeriod(req.query.period);
+  if (!period) {
+    res.status(400).json({ error: 'period must be YYYY-MM, e.g. 2026-12', code: 'bad_period' });
+    return;
+  }
+  const today = String(req.query.today || new Date().toISOString().slice(0, 10));
+  if (!isValidIsoDate(today)) {
+    res.status(400).json({ error: 'today must be a real date (YYYY-MM-DD)', code: 'bad_today' });
+    return;
+  }
+  const onlyCompanyId = req.query.company_id ?? req.query.companyId;
+  const companies = (onlyCompanyId
+    ? db.prepare('SELECT * FROM companies WHERE id = ? ORDER BY id ASC').all(Number(onlyCompanyId))
+    : db.prepare('SELECT * FROM companies ORDER BY id ASC').all()) as unknown as Company[];
+  if (onlyCompanyId && companies.length === 0) {
+    res.status(404).json({ error: 'Company not found', code: 'company_not_found' });
+    return;
+  }
+  // Every client gets a checklist for the requested period so reminders and
+  // the all-clients list are complete; older periods already stored are
+  // included in reminders too (their due dates may fall today).
+  for (const company of companies) ensureDocCollection(company, period);
+  const companyById = new Map(companies.map((c) => [c.id, c]));
+  const rows = (onlyCompanyId
+    ? db.prepare('SELECT * FROM doc_collection_items WHERE company_id = ? ORDER BY period ASC, id ASC').all(Number(onlyCompanyId))
+    : db.prepare('SELECT * FROM doc_collection_items ORDER BY company_id ASC, period ASC, id ASC').all()) as unknown as DocCollectionRow[];
+  const allItems = rows
+    .filter((r) => companyById.has(r.company_id))
+    .map((r) => docRowToItem(companyById.get(r.company_id)!, r));
+  const checklists = groupIntoChecklists(allItems).map((cl) => {
+    const company = companyById.get(Number(cl.client.id))!;
+    return { ...cl, client: { id: company.id, name: company.name, phone: cl.client.phone || company.phone || null } };
+  });
+  const reminders = remindersForToday(checklists, today, {
+    includeOverdue: String(req.query.include_overdue ?? '1') !== '0',
+  });
+  const periodItems = allItems.filter((i) => i.period === period);
+  const clients = summarizeByClient(periodItems).map((summary) => {
+    const company = companyById.get(Number(summary.client_id))!;
+    const items = periodItems.filter((i) => Number(i.client_id) === company.id);
+    const payload = docCollectionPayload(company, period, items);
+    return {
+      ...summary,
+      phone: payload.phone,
+      whatsapp_link: payload.whatsapp.link,
+      whatsapp_message: payload.whatsapp.message,
+      phone_error: payload.whatsapp.phone_error,
+    };
+  });
+  res.json({
+    today,
+    period,
+    period_label: periodLabel(period),
+    reminders,
+    clients,
+    delivery_mode: WHATSAPP_DELIVERY_MODE,
+    auto_send_note: WHATSAPP_AUTO_SEND_NOTE,
   });
 });
 

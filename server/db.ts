@@ -448,6 +448,28 @@ db.exec(`
     UNIQUE(company_id, period, doc_key)
   );
 
+  -- Document collection (WhatsApp reminders): one row per client company +
+  -- period + document type. Company = client. Status flow is
+  -- pending / received / not_applicable; received_date is set only when
+  -- received. phone is the WhatsApp number snapshot for this checklist
+  -- (defaults to the company record's phone, overridable per checklist).
+  -- Messages are never auto-sent from here — see server/docCollection.ts.
+  CREATE TABLE IF NOT EXISTS doc_collection_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    period TEXT NOT NULL,
+    doc_type TEXT NOT NULL,
+    label TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    received_date TEXT,
+    note TEXT NOT NULL DEFAULT '',
+    due_date TEXT,
+    phone TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(company_id, period, doc_type)
+  );
+
   -- Phase 4: GST/IT notice tracker per client.
   CREATE TABLE IF NOT EXISTS notices (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
