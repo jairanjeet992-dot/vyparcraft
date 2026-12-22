@@ -7,8 +7,18 @@ import {
   computeInvoiceTax,
   isUtgstSupply,
   isValidGstin,
+  isValidIrn,
 } from './gstEngine.ts';
-import { DEFAULT_VYAPAR_PREFS, getCompanyBoolPref, getVyaparPrefs, saveVyaparPrefs, setCompanyBoolPref } from '../src/utils/appPrefs.ts';
+import {
+  DEFAULT_VYAPAR_PREFS,
+  getCompanyBoolPref,
+  getCompanyNumPref,
+  getVyaparPrefs,
+  saveVyaparPrefs,
+  setCompanyBoolPref,
+  setCompanyNumPref,
+} from '../src/utils/appPrefs.ts';
+import { formatINR, setPrefsCompanyId } from '../src/api.ts';
 import { suggestGstRate } from '../src/utils/hsnRates.ts';
 import type { Company, Invoice, InvoiceItem, Party } from '../src/types.ts';
 
@@ -207,6 +217,105 @@ describe('GST Engine', () => {
       assert.equal(getCompanyBoolPref('vyparcraft_show_gstin', false, 2), true);
     } finally {
       (globalThis as { localStorage?: unknown }).localStorage = prevStorage;
+    }
+  });
+
+  it('charges 0% GST on debit notes for composition/unregistered, keeps supplier GST on purchases', () => {
+    const line = [{ item_name: 'Goods', hsn_sac: '8471', qty: 1, rate: 1000, discount_pct: 0, gst_rate: 18, cess_rate: 0 }];
+    for (const reg of ['composition', 'unregistered'] as const) {
+      const dn = computeInvoiceTax('29', '29', reg, 'debit_note', line);
+      assert.equal(dn.cgst_total + dn.sgst_total + dn.igst_total, 0, `${reg} debit note must not charge GST`);
+      assert.equal(dn.grand_total, 1000);
+      const cn = computeInvoiceTax('29', '27', reg, 'credit_note', line);
+      assert.equal(cn.igst_total, 0, `${reg} credit note must not charge GST`);
+    }
+    // Purchase: GST on supplier bill is still recorded (cost / ITC record).
+    const pur = computeInvoiceTax('29', '29', 'unregistered', 'purchase', line);
+    assert.equal(pur.cgst_total, 90);
+    assert.equal(pur.sgst_total, 90);
+    // Regular debit note still charges GST.
+    const regDn = computeInvoiceTax('29', '29', 'regular', 'debit_note', line);
+    assert.equal(regDn.cgst_total, 90);
+  });
+
+  it('blocks e-invoice JSON when seller or buyer PIN is missing, maps additional charges to OthChrg', () => {
+    const party = { id: 1, name: 'Buyer Co', gstin: '27AABCB1234K1Z5', gst_treatment: 'registered', state_code: '27', state_name: 'Maharashtra', address: 'Mumbai 400001' } as Party;
+    const inv = {
+      id: 1, company_id: 1, invoice_no: 'INV-200', doc_type: 'sale', invoice_date: '2026-12-15',
+      party_id: 1, place_of_supply: '27', is_interstate: 1, subtotal: 1000, cgst_total: 0, sgst_total: 0, igst_total: 180, cess_total: 0,
+      round_off: 0, additional_charges: 50, grand_total: 1230, status: 'posted', irn: null, ack_no: null, eway_bill_no: null, notes: '', created_at: '',
+    } as Invoice;
+    const items = [{ id: 1, invoice_id: 1, item_name: 'Mouse', hsn_sac: '847160', qty: 2, rate: 500, discount_pct: 0, taxable_value: 1000, gst_rate: 18, cgst: 0, sgst: 0, igst: 180, cess: 0, line_total: 1180 }] as InvoiceItem[];
+    const seller = { id: 1, name: 'Seller', gstin: '29AABCS1234F1Z5', state_code: '29', state_name: 'Karnataka', tax_regime: 'regular', registration_type: 'regular', einvoice_enabled: 1, address: 'Bengaluru 560001' } as Company;
+
+    const noSellerPin = buildEInvoiceJson({ ...seller, address: 'Bengaluru, Karnataka' } as Company, inv, party, items);
+    assert.equal(noSellerPin.ok, false);
+    assert.match(noSellerPin.errors.join(' '), /Seller PIN/i);
+
+    const noBuyerPin = buildEInvoiceJson(seller, inv, { ...party, address: 'Mumbai, Maharashtra' } as Party, items);
+    assert.equal(noBuyerPin.ok, false);
+    assert.match(noBuyerPin.errors.join(' '), /Buyer PIN/i);
+
+    const valid = buildEInvoiceJson(seller, inv, party, items);
+    assert.equal(valid.ok, true, valid.errors.join('; '));
+    const valDtls = valid.json?.ValDtls as { OthChrg: number; TotInvVal: number };
+    assert.equal(valDtls.OthChrg, 50);
+    assert.equal(valDtls.TotInvVal, 1230);
+    assert.equal((valid.json?.SellerDtls as { Pin: number }).Pin, 560001);
+    assert.equal((valid.json?.BuyerDtls as { Pin: number }).Pin, 400001);
+  });
+
+  it('validates manual IRN as 64-char hex hash', () => {
+    assert.equal(isValidIrn('a'.repeat(64)), true);
+    assert.equal(isValidIrn('0123456789abcdef'.repeat(4)), true);
+    assert.equal(isValidIrn('a'.repeat(63)), false);
+    assert.equal(isValidIrn('a'.repeat(65)), false);
+    assert.equal(isValidIrn('xyz-not-an-irn'), false);
+    assert.equal(isValidIrn(''), false);
+  });
+
+  it('legacy global prefs never force TDS/TCS/RCM on; decimals/loyalty/low-stock stay per-company', () => {
+    const store = new Map<string, string>();
+    const prevStorage = (globalThis as { localStorage?: unknown }).localStorage;
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    (globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => { store.set(k, v); },
+      removeItem: (k: string) => { store.delete(k); },
+    };
+    (globalThis as { window?: unknown }).window = {};
+    try {
+      // Legacy global prefs with tax features on (pre per-company era).
+      store.set('vyparcraft_prefs_v1', JSON.stringify({ ...DEFAULT_VYAPAR_PREFS, enableTds: true, enableTcs: true, enableReverseCharge: true }));
+      const inherited = getVyaparPrefs(7);
+      assert.equal(inherited.enableTds, false);
+      assert.equal(inherited.enableTcs, false);
+      assert.equal(inherited.enableReverseCharge, false);
+      // Explicit per-company opt-in still works.
+      saveVyaparPrefs({ ...DEFAULT_VYAPAR_PREFS, enableTcs: true }, 7);
+      assert.equal(getVyaparPrefs(7).enableTcs, true);
+      assert.equal(getVyaparPrefs(8).enableTcs, false);
+
+      // Decimals / loyalty / low-stock isolation between companies.
+      setCompanyNumPref('vyparcraft_decimals', 0, 1);
+      setCompanyNumPref('vyparcraft_decimals', 2, 2);
+      setCompanyBoolPref('vyparcraft_party_loyalty', false, 1);
+      setCompanyBoolPref('vyparcraft_party_loyalty', true, 2);
+      setCompanyNumPref('vyparcraft_item_low_stock', 3, 1);
+      setCompanyNumPref('vyparcraft_item_low_stock', 9, 2);
+      assert.equal(getCompanyBoolPref('vyparcraft_party_loyalty', true, 1), false);
+      assert.equal(getCompanyBoolPref('vyparcraft_party_loyalty', false, 2), true);
+      assert.equal(getCompanyNumPref('vyparcraft_item_low_stock', 5, 1), 3);
+      assert.equal(getCompanyNumPref('vyparcraft_item_low_stock', 5, 2), 9);
+
+      setPrefsCompanyId(1);
+      assert.ok(!formatINR(1234.56).includes('.'), `company 1 decimals=0, got ${formatINR(1234.56)}`);
+      setPrefsCompanyId(2);
+      assert.ok(formatINR(1234.56).includes('.56'), `company 2 decimals=2, got ${formatINR(1234.56)}`);
+    } finally {
+      setPrefsCompanyId(null);
+      (globalThis as { localStorage?: unknown }).localStorage = prevStorage;
+      (globalThis as { window?: unknown }).window = prevWindow;
     }
   });
 });

@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Bell, Lock, Plus, RefreshCw, Search, Settings as SettingsIcon } from 'lucide-react';
-import { api, setDisplayCurrency, type CurrencyCode } from './api';
+import { api, setDisplayCurrency, setPrefsCompanyId, type CurrencyCode } from './api';
 import { AuditView, SettingsView } from './components/AuditSettingsView';
 import { BankingView } from './components/BankingView';
 import { BillingView } from './components/BillingView';
 import { CaAutomationView } from './components/CaAutomationView';
+import { AccountantToolsView } from './components/AccountantToolsView';
 import { DashboardView } from './components/DashboardView';
 import { EstimatesView } from './components/EstimatesView';
 import { GstReturnsView } from './components/GstReturnsView';
@@ -164,6 +165,7 @@ export function App() {
   const activeCompany = companies.find((c) => c.id === activeCompanyId) ?? companies[0] ?? null;
 
   useEffect(() => {
+    setPrefsCompanyId(activeCompanyId);
     const savedZoom = getCompanyNumPref('vyparcraft_zoom', 100, activeCompanyId);
     document.documentElement.style.fontSize = `${Math.max(85, Math.min(125, savedZoom))}%`;
   }, [activeCompanyId]);
@@ -478,6 +480,18 @@ export function App() {
               company={activeCompany}
               period={period}
               banks={banks}
+              onSwitchCompany={(id) => {
+                setActiveCompanyId(id);
+                void loadAll(id, period);
+              }}
+              onRefresh={() => loadAll(activeCompany.id, period)}
+            />
+          )}
+          {activeTab === 'accountant_tools' && (
+            <AccountantToolsView
+              key={activeCompany.id}
+              company={activeCompany}
+              period={period}
               onSwitchCompany={(id) => {
                 setActiveCompanyId(id);
                 void loadAll(id, period);

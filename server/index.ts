@@ -11,6 +11,7 @@ import {
   getCompanyRegistrationType,
   isEinvoiceEnabled,
   isEwayEnabled,
+  isValidIrn,
 } from './gstEngine.ts';
 import {
   answerTaxQuestion,
@@ -41,19 +42,120 @@ import {
   validateSmtpSettings,
   type SmtpSettings,
 } from './smtp.ts';
-import type { BankStatementEntry, Company, Invoice, InvoiceItem, InvoiceItemInput, Party } from '../src/types.ts';
+import { createHash } from 'node:crypto';
+import {
+  bankKeyOf,
+  buildReviewRows,
+  detectHeaderAndMapping,
+  headerSignature,
+  parseStatementTextLines,
+  patternKeyFor,
+  splitDelimitedText,
+  summarizeImport,
+  tabularRowsToTxns,
+  type ExistingBookEntry,
+  type ExtractResult,
+} from './bankImport.ts';
+import { readXlsxSheets } from './xlsxReader.ts';
+import {
+  applyTwoBHints,
+  classifyDocumentText,
+  detectRegisterMapping,
+  markRegisterDuplicates,
+  ocrCapability,
+  parseEinvoiceQrText,
+  rowsToRegisterBills,
+  type RegisterBill,
+  type RegisterMapping,
+  type TwoBLite,
+} from './billImport.ts';
+import {
+  buildTallyCombinedXml,
+  buildTallyMastersXml,
+  buildTallyVouchersXml,
+  invoiceToTallyVoucher,
+  parseTallyXml,
+  paymentToTallyVoucher,
+  type ParsedTallyLedger,
+  type ParsedTallyStockItem,
+  type TallyImportDraft,
+} from './tally.ts';
+import {
+  detectSettlementMapping,
+  rowsToSettlement,
+  type SettlementMapping,
+  type SettlementRow,
+} from './ecommerce.ts';
+import {
+  defaultChecklist,
+  dueDatesForCompany,
+  periodLabel,
+  validateGstr,
+  whatsappDocRequestTemplate,
+} from './caPractice.ts';
+import {
+  cashWarnings,
+  cashWithdrawalWarnings,
+  chequeBounces,
+  detectTdsMapping,
+  matchTdsCredits,
+  monthEndChecklist,
+  rowsToTdsCredits,
+  tdsDedupeKey,
+  type BankRowLite,
+  type TdsCredit,
+  type TdsMapping,
+} from './smartChecks.ts';
+import type {
+  BankColumnMapping,
+  BankImportRow,
+  BankStatementEntry,
+  Company,
+  Invoice,
+  InvoiceItem,
+  InvoiceItemInput,
+  Party,
+} from '../src/types.ts';
 
 seedIfEmpty();
 
 const app = express();
 app.disable('x-powered-by');
-app.use(express.json({ limit: '10mb' }));
+app.use(express.json({ limit: '30mb' }));
 
 function assertBooksUnlocked(companyId: number, txDate: string): string | null {
   const company = db.prepare('SELECT books_locked_until FROM companies WHERE id = ?').get(companyId) as { books_locked_until?: string } | undefined;
   if (!company) return 'Company not found';
   if (company.books_locked_until && txDate <= company.books_locked_until) {
     return `Books are locked until ${company.books_locked_until}`;
+  }
+  return null;
+}
+
+/**
+ * Negative-stock guard for paths that reduce stock (sale / debit note).
+ * Aggregates qty per item so duplicate lines cannot slip past the check.
+ * Returns an error message, or null when stock is sufficient / guard is off.
+ */
+function negativeStockError(
+  company: Pick<Company, 'id' | 'stop_negative_stock'>,
+  lines: Array<{ item_id?: number | null; item_name?: string; qty: number }>,
+): string | null {
+  if (company.stop_negative_stock === 0 || company.stop_negative_stock === false) return null;
+  const qtyByItem = new Map<number, { name: string; reqQty: number }>();
+  for (const l of lines) {
+    if (!l.item_id) continue;
+    const cur = qtyByItem.get(l.item_id) || { name: l.item_name || `Item #${l.item_id}`, reqQty: 0 };
+    cur.reqQty += l.qty;
+    qtyByItem.set(l.item_id, cur);
+  }
+  for (const [itemId, info] of qtyByItem.entries()) {
+    const dbItem = db.prepare('SELECT name, stock_qty FROM items WHERE id = ? AND company_id = ?').get(itemId, company.id) as
+      | { name: string; stock_qty: number }
+      | undefined;
+    if (dbItem && dbItem.stock_qty - info.reqQty < 0) {
+      return `Insufficient stock for "${dbItem.name}". Available: ${dbItem.stock_qty}, Requested: ${info.reqQty}.`;
+    }
   }
   return null;
 }
@@ -557,14 +659,11 @@ app.patch('/api/invoices/:id/status', (req, res) => {
     const lines = db.prepare('SELECT item_id, item_name, qty FROM invoice_items WHERE invoice_id = ?').all(id) as Array<{ item_id: number | null; item_name: string; qty: number }>;
     const sign = inv.doc_type === 'sale' || inv.doc_type === 'debit_note' ? -1 : 1;
     const multiplier = willBeActive ? sign : -sign;
-    if (multiplier < 0 && company && company.stop_negative_stock !== 0) {
-      for (const l of lines) {
-        if (!l.item_id) continue;
-        const dbItem = db.prepare('SELECT name, stock_qty FROM items WHERE id = ? AND company_id = ?').get(l.item_id, inv.company_id) as { name: string; stock_qty: number } | undefined;
-        if (dbItem && dbItem.stock_qty + multiplier * l.qty < 0) {
-          res.status(400).json({ error: `Insufficient stock for "${dbItem.name}". Available: ${dbItem.stock_qty}, Requested: ${l.qty}.` });
-          return;
-        }
+    if (multiplier < 0 && company) {
+      const stockErr = negativeStockError(company, lines);
+      if (stockErr) {
+        res.status(400).json({ error: stockErr });
+        return;
       }
     }
     const upd = db.prepare('UPDATE items SET stock_qty = MAX(0, stock_qty + ?) WHERE id = ?');
@@ -641,8 +740,15 @@ app.post('/api/invoices/:id/einvoice-manual', (req, res) => {
   const cleanAckNo = String(ack_no || '').trim();
   const cleanAckDate = String(ack_date || '').trim();
   const cleanQr = String(signed_qr || '').trim();
-  if (!cleanIrn || cleanIrn.length < 10) {
-    res.status(400).json({ error: 'Please enter a valid IRN from the IRP portal.' });
+  if (!isValidIrn(cleanIrn)) {
+    res.status(400).json({ error: 'IRN must be the 64-character hash from the IRP portal. Please paste the full IRN.' });
+    return;
+  }
+  const dupIrn = db
+    .prepare('SELECT id, invoice_no FROM invoices WHERE LOWER(irn) = LOWER(?) AND id != ?')
+    .get(cleanIrn, id) as { id: number; invoice_no: string } | undefined;
+  if (dupIrn) {
+    res.status(409).json({ error: `This IRN is already saved on invoice ${dupIrn.invoice_no}. One IRN belongs to only one invoice.` });
     return;
   }
   if (!cleanAckNo) {
@@ -712,6 +818,14 @@ app.post('/api/invoices/:id/convert-return', (req, res) => {
     .get(orig.company_id, returnType) as { c: number };
   const retNo = `${prefix}-${String(countRow.c + 1).padStart(4, '0')}`;
   const origLines = db.prepare('SELECT * FROM invoice_items WHERE invoice_id = ?').all(id) as unknown as InvoiceItem[];
+  // Purchase return (debit note) reduces stock — same negative-stock guard.
+  if (returnType === 'debit_note' && company) {
+    const stockErr = negativeStockError(company, origLines);
+    if (stockErr) {
+      res.status(400).json({ error: stockErr });
+      return;
+    }
+  }
 
   let newId = 0;
   db.exec('BEGIN');
@@ -1054,7 +1168,16 @@ app.post('/api/estimates/:id/convert', (req, res) => {
   }
   const items = db.prepare('SELECT * FROM estimate_items WHERE estimate_id = ?').all(estId) as unknown as InvoiceItemInput[];
   const targetDocType = String(est.doc_kind) === 'purchase_order' ? 'purchase' : 'sale';
-  const calc = computeInvoiceTax(company.state_code, String(est.place_of_supply), company.tax_regime, targetDocType, items);
+  if (targetDocType === 'sale') {
+    const stockErr = negativeStockError(company, items);
+    if (stockErr) {
+      res.status(400).json({ error: stockErr });
+      return;
+    }
+  }
+  const calc = computeInvoiceTax(company.state_code, String(est.place_of_supply), getCompanyRegistrationType(company), targetDocType, items, {
+    cessEnabled: company.cess_enabled !== 0 && company.cess_enabled !== false,
+  });
   const invPrefix = targetDocType === 'purchase' ? 'PINV' : 'INV';
   const invNo = `${invPrefix}-${String(est.quote_no).replace(/^(EST|PRO|SO|PO|DC)-/, '')}-${estId}`;
   const invRes = db
@@ -2524,6 +2647,669 @@ app.post('/api/ca/bank-push', (req, res) => {
   res.json({ pushed, bank_delta: Math.round(bankDelta * 100) / 100 });
 });
 
+// ---------------------------------------------------------------------------
+// Bank Statement Import (generic multi-format): upload -> (mapping if the
+// format is new) -> review with suggestions -> approve -> post. Nothing is
+// posted to books before the explicit post call. The PDF password is used
+// only in memory to open the file and is never stored or logged.
+// ---------------------------------------------------------------------------
+
+class BankImportError extends Error {
+  code: string;
+  status: number;
+  constructor(code: string, message: string, status = 400) {
+    super(message);
+    this.code = code;
+    this.status = status;
+  }
+}
+
+async function extractPdfTextLines(buf: Buffer, password: string): Promise<string[]> {
+  const { getDocumentProxy } = await import('unpdf');
+  let doc;
+  try {
+    doc = await getDocumentProxy(new Uint8Array(buf), password ? { password } : undefined);
+  } catch (err) {
+    const e = err as { name?: string; code?: number; message?: string };
+    if (e.name === 'PasswordException' && e.code === 1) {
+      throw new BankImportError(
+        'password_required',
+        'This PDF is password-protected. Enter the PDF password and try again. The password is only used to open the file and is never saved.',
+      );
+    }
+    if (e.name === 'PasswordException') {
+      throw new BankImportError('wrong_password', 'That PDF password did not work. Please check and try again.');
+    }
+    throw new BankImportError('pdf_unreadable', `Could not read this PDF (${e.message || 'unknown error'}). Please upload Excel/CSV or a text-based PDF.`);
+  }
+  const lines: string[] = [];
+  for (let p = 1; p <= doc.numPages; p++) {
+    const page = await doc.getPage(p);
+    const tc = await page.getTextContent();
+    type Item = { str: string; x: number; y: number; eol: boolean };
+    const items: Item[] = [];
+    for (const it of tc.items) {
+      if (!('str' in it) || !it.str.trim()) continue;
+      items.push({ str: it.str, x: it.transform[4], y: it.transform[5], eol: Boolean(it.hasEOL) });
+    }
+    items.sort((a, b) => (Math.abs(b.y - a.y) > 2 ? b.y - a.y : a.x - b.x));
+    let cur = '';
+    let curY: number | null = null;
+    for (const it of items) {
+      if (curY !== null && Math.abs(it.y - curY) > 2) {
+        if (cur.trim()) lines.push(cur.trim());
+        cur = '';
+      }
+      cur += (cur && !cur.endsWith(' ') ? ' ' : '') + it.str;
+      curY = it.y;
+      if (it.eol) {
+        if (cur.trim()) lines.push(cur.trim());
+        cur = '';
+        curY = null;
+      }
+    }
+    if (cur.trim()) lines.push(cur.trim());
+  }
+  return lines;
+}
+
+function existingBookEntries(companyId: number): ExistingBookEntry[] {
+  const out: ExistingBookEntry[] = [];
+  const payments = db
+    .prepare(
+      `SELECT pay.payment_no, pay.payment_type, pay.payment_date, pay.amount, pay.notes, p.name AS party_name
+       FROM payments pay JOIN parties p ON p.id = pay.party_id WHERE pay.company_id = ?`,
+    )
+    .all(companyId) as Array<Record<string, unknown>>;
+  for (const r of payments) {
+    out.push({
+      date: String(r.payment_date),
+      amount: Number(r.amount),
+      direction: r.payment_type === 'out' ? 'debit' : 'credit',
+      label: String(r.party_name ?? ''),
+      narration: String(r.notes ?? ''),
+      source: `Payment ${r.payment_no} (${r.party_name})`,
+    });
+  }
+  const expenses = db
+    .prepare('SELECT expense_date, category, vendor_name, amount, notes FROM expenses WHERE company_id = ?')
+    .all(companyId) as Array<Record<string, unknown>>;
+  for (const r of expenses) {
+    out.push({
+      date: String(r.expense_date),
+      amount: Number(r.amount),
+      direction: 'debit',
+      label: String(r.vendor_name || r.category || ''),
+      narration: String(r.notes ?? ''),
+      source: `Expense: ${r.category}`,
+    });
+  }
+  const incomes = db
+    .prepare('SELECT income_date, category, amount, notes FROM other_incomes WHERE company_id = ?')
+    .all(companyId) as Array<Record<string, unknown>>;
+  for (const r of incomes) {
+    out.push({
+      date: String(r.income_date),
+      amount: Number(r.amount),
+      direction: 'credit',
+      label: String(r.category ?? ''),
+      narration: String(r.notes ?? ''),
+      source: `Income: ${r.category}`,
+    });
+  }
+  const cash = db
+    .prepare('SELECT adj_date, adj_type, amount, notes FROM cash_adjustments WHERE company_id = ?')
+    .all(companyId) as Array<Record<string, unknown>>;
+  for (const r of cash) {
+    out.push({
+      date: String(r.adj_date),
+      amount: Number(r.amount),
+      direction: r.adj_type === 'add' ? 'debit' : 'credit',
+      label: 'Cash',
+      narration: String(r.notes ?? ''),
+      source: 'Cash contra entry',
+    });
+  }
+  return out;
+}
+
+app.post('/api/bank-import/parse', async (req, res) => {
+  try {
+    const {
+      company_id,
+      bank_account_id,
+      bank_name,
+      file_name,
+      data_base64,
+      password,
+      mapping: userMapping,
+      save_mapping,
+      session_id,
+    } = req.body as {
+      company_id: number;
+      bank_account_id?: number | null;
+      bank_name?: string;
+      file_name?: string;
+      data_base64?: string;
+      password?: string;
+      mapping?: BankColumnMapping;
+      save_mapping?: boolean;
+      session_id?: number | null;
+    };
+    const companyId = Number(company_id);
+    if (!companyId || !data_base64) {
+      res.status(400).json({ error: 'company_id and file data are required', code: 'bad_request' });
+      return;
+    }
+    const company = db.prepare('SELECT id, state_code, state_name FROM companies WHERE id = ?').get(companyId) as
+      | { id: number }
+      | undefined;
+    if (!company) {
+      res.status(404).json({ error: 'Company not found', code: 'company_not_found' });
+      return;
+    }
+    const buf = Buffer.from(data_base64, 'base64');
+    if (buf.length === 0) {
+      res.status(400).json({ error: 'File is empty', code: 'empty_file' });
+      return;
+    }
+    if (buf.length > 20 * 1024 * 1024) {
+      res.status(400).json({ error: 'File is too large (max 20 MB)', code: 'file_too_large' });
+      return;
+    }
+    const fileName = String(file_name || 'statement');
+    const fileHash = createHash('sha256').update(buf).digest('hex');
+    const bankName = String(bank_name || '').trim();
+    const bankKey = bankKeyOf(bankName);
+
+    const isPdf = buf.subarray(0, 4).toString('latin1') === '%PDF' || /\.pdf$/i.test(fileName);
+    const isZip = buf.length >= 2 && buf[0] === 0x50 && buf[1] === 0x4b;
+    const isOle = buf.length >= 4 && buf[0] === 0xd0 && buf[1] === 0xcf && buf[2] === 0x11 && buf[3] === 0xe0;
+
+    let sourceType: 'csv' | 'excel' | 'pdf' | 'text' = 'csv';
+    let extract: ExtractResult | null = null;
+    let headers: string[] = [];
+    let sampleRows: string[][] = [];
+    let mapping: BankColumnMapping = {};
+    let mappingSource: 'saved' | 'auto' | 'user' | 'none' = 'none';
+    let needsMapping = false;
+
+    const handleTabular = (rows: string[][]) => {
+      const det = detectHeaderAndMapping(rows);
+      headers = det.headers;
+      const dataStart = det.headerIndex >= 0 ? det.headerIndex + 1 : 0;
+      sampleRows = rows.slice(dataStart, dataStart + 8);
+      const signature = headerSignature(headers);
+
+      let chosen: BankColumnMapping | null = null;
+      if (userMapping && Object.keys(userMapping).length > 0) {
+        chosen = userMapping;
+        mappingSource = 'user';
+        if (save_mapping) {
+          db.prepare(
+            `INSERT INTO bank_import_mappings (company_id, bank_key, bank_name, header_signature, headers_json, mapping_json)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT(company_id, bank_key, header_signature)
+             DO UPDATE SET bank_name = excluded.bank_name, headers_json = excluded.headers_json,
+               mapping_json = excluded.mapping_json, updated_at = datetime('now')`,
+          ).run(companyId, bankKey, bankName, signature, JSON.stringify(headers), JSON.stringify(chosen));
+        }
+      } else {
+        const saved = db
+          .prepare(
+            `SELECT mapping_json FROM bank_import_mappings
+             WHERE company_id = ? AND header_signature = ?
+             ORDER BY CASE WHEN bank_key = ? THEN 0 ELSE 1 END, updated_at DESC LIMIT 1`,
+          )
+          .get(companyId, signature, bankKey) as { mapping_json: string } | undefined;
+        if (saved) {
+          chosen = JSON.parse(saved.mapping_json) as BankColumnMapping;
+          mappingSource = 'saved';
+        } else if (det.confident) {
+          chosen = det.mapping;
+          mappingSource = 'auto';
+        }
+      }
+
+      if (!chosen) {
+        // New/unknown format: ask the user to map columns once.
+        mapping = det.mapping;
+        needsMapping = true;
+        return;
+      }
+      mapping = chosen;
+      extract = tabularRowsToTxns(rows, det.headerIndex, chosen, det.preamble);
+    };
+
+    if (isPdf) {
+      sourceType = 'pdf';
+      const lines = await extractPdfTextLines(buf, String(password || ''));
+      const totalChars = lines.join('').length;
+      extract = parseStatementTextLines(lines);
+      if (extract.txns.length === 0) {
+        if (totalChars < 200) {
+          throw new BankImportError(
+            'scanned_statement',
+            'Scanned statement abhi support nahi hai. Please upload Excel/CSV ya text-based PDF (bank se download ki hui original PDF, photo/scan nahi).',
+          );
+        }
+        throw new BankImportError(
+          'no_transactions',
+          'No transactions could be read from this PDF. Please upload the statement as Excel/CSV, or a text-based PDF from the bank.',
+        );
+      }
+    } else if (isZip || isOle || /\.(xlsx|xls)$/i.test(fileName)) {
+      sourceType = 'excel';
+      let sheets;
+      try {
+        sheets = await readXlsxSheets(new Uint8Array(buf));
+      } catch (err) {
+        throw new BankImportError('excel_unreadable', (err as Error).message);
+      }
+      // Pick the sheet that looks most like a statement table.
+      let bestRows: string[][] = sheets[0]?.rows ?? [];
+      let bestScore = -1;
+      for (const sheet of sheets) {
+        const det = detectHeaderAndMapping(sheet.rows);
+        const score = (det.confident ? 1000 : 0) + sheet.rows.length;
+        if (score > bestScore) {
+          bestScore = score;
+          bestRows = sheet.rows;
+        }
+      }
+      handleTabular(bestRows);
+    } else {
+      const text = buf.toString('utf8').replace(/^﻿/, '');
+      const delimited = splitDelimitedText(text);
+      if (delimited) {
+        sourceType = 'csv';
+        handleTabular(delimited.rows);
+      } else {
+        sourceType = 'text';
+        extract = parseStatementTextLines(text.split(/\r?\n/));
+        if (extract.txns.length === 0) {
+          throw new BankImportError(
+            'no_transactions',
+            'No transactions could be read from this file. Please upload a bank statement in PDF, Excel or CSV format.',
+          );
+        }
+      }
+    }
+
+    // Re-import warning: same file content seen before for this company.
+    const prior = db
+      .prepare(
+        `SELECT id, file_name, created_at, status FROM bank_import_sessions
+         WHERE company_id = ? AND file_hash = ? AND id != ? ORDER BY id DESC LIMIT 1`,
+      )
+      .get(companyId, fileHash, Number(session_id || 0)) as
+      | { id: number; file_name: string; created_at: string; status: string }
+      | undefined;
+    const reimportWarning = prior
+      ? { session_id: prior.id, file_name: prior.file_name, created_at: prior.created_at, status: prior.status }
+      : null;
+
+    if (needsMapping || !extract) {
+      res.json({
+        session_id: null,
+        source_type: sourceType,
+        file_name: fileName,
+        bank_name: bankName,
+        needs_mapping: true,
+        mapping_source: mappingSource,
+        headers,
+        sample_rows: sampleRows,
+        mapping,
+        rows: [],
+        summary: null,
+        warnings: ['This statement format is new. Please confirm which column is which — it will be remembered for this bank.'],
+        reimport_warning: reimportWarning,
+      });
+      return;
+    }
+
+    if (extract.txns.length === 0) {
+      throw new BankImportError(
+        'no_transactions',
+        'No transactions could be read from this file. Please check the column mapping or upload Excel/CSV.',
+      );
+    }
+
+    const learned = db
+      .prepare('SELECT pattern_key, ledger_label, target_type, party_id FROM bank_learned_ledgers WHERE company_id = ?')
+      .all(companyId) as Array<{ pattern_key: string; ledger_label: string; target_type: BankImportRow['target_type']; party_id: number | null }>;
+    const parties = db.prepare('SELECT id, name, type FROM parties WHERE company_id = ?').all(companyId) as Array<{
+      id: number;
+      name: string;
+      type: string;
+    }>;
+    const keywordRules = db
+      .prepare('SELECT keyword, target_category, target_type FROM ledger_rules WHERE company_id = ?')
+      .all(companyId) as Array<{ keyword: string; target_category: string; target_type: string }>;
+
+    const rows = buildReviewRows(extract, {
+      learned,
+      parties,
+      keywordRules,
+      existing: existingBookEntries(companyId),
+    });
+    const { summary, warnings: balanceWarnings } = summarizeImport(
+      rows,
+      extract.opening_balance,
+      extract.stated_closing_balance,
+    );
+    const warnings = [...extract.warnings, ...balanceWarnings];
+    if (reimportWarning) {
+      warnings.unshift(
+        `This same file was imported before on ${reimportWarning.created_at} (${reimportWarning.status}). Importing again can create duplicate entries.`,
+      );
+    }
+
+    const payload = JSON.stringify({ rows, summary, warnings, mapping, headers });
+    let sessionId: number;
+    const existingSession = session_id
+      ? (db
+          .prepare('SELECT id, status FROM bank_import_sessions WHERE id = ? AND company_id = ?')
+          .get(Number(session_id), companyId) as { id: number; status: string } | undefined)
+      : undefined;
+    if (existingSession && existingSession.status === 'review') {
+      sessionId = existingSession.id;
+      db.prepare(
+        `UPDATE bank_import_sessions SET bank_account_id = ?, bank_name = ?, file_name = ?, file_hash = ?,
+           source_type = ?, period_from = ?, period_to = ?, opening_balance = ?, closing_balance = ?,
+           total_debit = ?, total_credit = ?, row_count = ?, payload_json = ? WHERE id = ?`,
+      ).run(
+        bank_account_id ?? null, bankName, fileName, fileHash, sourceType,
+        summary.period_from, summary.period_to, summary.opening_balance, summary.closing_balance,
+        summary.total_debit, summary.total_credit, summary.row_count, payload, sessionId,
+      );
+    } else {
+      const ins = db
+        .prepare(
+          `INSERT INTO bank_import_sessions
+             (company_id, bank_account_id, bank_name, file_name, file_hash, source_type, period_from, period_to,
+              opening_balance, closing_balance, total_debit, total_credit, row_count, payload_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          companyId, bank_account_id ?? null, bankName, fileName, fileHash, sourceType,
+          summary.period_from, summary.period_to, summary.opening_balance, summary.closing_balance,
+          summary.total_debit, summary.total_credit, summary.row_count, payload,
+        );
+      sessionId = Number(ins.lastInsertRowid);
+    }
+
+    res.json({
+      session_id: sessionId,
+      source_type: sourceType,
+      file_name: fileName,
+      bank_name: bankName,
+      needs_mapping: false,
+      mapping_source: mappingSource,
+      headers,
+      sample_rows: sampleRows,
+      mapping,
+      rows,
+      summary,
+      warnings,
+      reimport_warning: reimportWarning,
+    });
+  } catch (err) {
+    if (err instanceof BankImportError) {
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(500).json({ error: (err as Error).message || 'Bank import failed', code: 'internal' });
+  }
+});
+
+app.post('/api/bank-import/post', (req, res) => {
+  const { company_id, session_id, bank_account_id, rows } = req.body as {
+    company_id: number;
+    session_id: number;
+    bank_account_id?: number | null;
+    rows: BankImportRow[];
+  };
+  const companyId = Number(company_id);
+  if (!companyId || !session_id || !Array.isArray(rows)) {
+    res.status(400).json({ error: 'company_id, session_id and rows are required', code: 'bad_request' });
+    return;
+  }
+  const session = db
+    .prepare('SELECT * FROM bank_import_sessions WHERE id = ? AND company_id = ?')
+    .get(Number(session_id), companyId) as Record<string, unknown> | undefined;
+  if (!session) {
+    res.status(404).json({ error: 'Import session not found for this company', code: 'session_not_found' });
+    return;
+  }
+  if (session.status === 'posted') {
+    res.status(409).json({ error: 'This statement has already been posted. Import it again only if you really want duplicate entries.', code: 'already_posted' });
+    return;
+  }
+  const company = db.prepare('SELECT state_code, state_name FROM companies WHERE id = ?').get(companyId) as
+    | { state_code: string; state_name: string }
+    | undefined;
+  if (!company) {
+    res.status(404).json({ error: 'Company not found', code: 'company_not_found' });
+    return;
+  }
+  const bankAccountId = bank_account_id ?? (session.bank_account_id as number | null) ?? null;
+  if (bankAccountId) {
+    const acct = db.prepare('SELECT id FROM bank_accounts WHERE id = ? AND company_id = ?').get(bankAccountId, companyId);
+    if (!acct) {
+      res.status(400).json({ error: 'Bank account does not belong to this company', code: 'bad_bank_account' });
+      return;
+    }
+  }
+
+  const selected = rows.filter((r) => r.selected);
+  for (const r of selected) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(r.date) || !(r.debit > 0 || r.credit > 0) || !String(r.suggested_ledger || '').trim()) {
+      res.status(400).json({ error: `Row ${r.row_no} is incomplete (date, amount and ledger are required)`, code: 'bad_row' });
+      return;
+    }
+    const lockErr = assertBooksUnlocked(companyId, r.date);
+    if (lockErr) {
+      res.status(403).json({ error: `${lockErr} (row ${r.row_no}, ${r.date})`, code: 'books_locked' });
+      return;
+    }
+  }
+
+  let posted = 0;
+  let bankDelta = 0;
+  const postedRows: BankImportRow[] = rows.map((r) => ({ ...r }));
+  db.exec('BEGIN');
+  try {
+    for (const r of postedRows) {
+      if (!r.selected) continue;
+      const amount = Math.round((r.debit > 0 ? r.debit : r.credit) * 100) / 100;
+      const isDebit = r.debit > 0;
+      const ledger = String(r.suggested_ledger).trim();
+      const mode = ['UPI', 'NEFT', 'IMPS', 'RTGS', 'CHEQUE', 'CARD'].includes(r.mode) ? r.mode.toLowerCase() : 'bank';
+      let ref = '';
+
+      if (r.target_type === 'contra') {
+        // Cash <-> bank: deposit (credit) reduces cash-in-hand, withdrawal adds to it.
+        const ins = db
+          .prepare('INSERT INTO cash_adjustments (company_id, adj_date, adj_type, amount, notes) VALUES (?, ?, ?, ?, ?)')
+          .run(companyId, r.date, isDebit ? 'add' : 'reduce', amount, `Bank import: ${r.narration}`);
+        ref = `cash_adjustment:${ins.lastInsertRowid}`;
+      } else if (r.target_type === 'payment_in' || r.target_type === 'payment_out') {
+        let partyId = r.party_id ?? null;
+        if (partyId) {
+          const p = db.prepare('SELECT id FROM parties WHERE id = ? AND company_id = ?').get(partyId, companyId);
+          if (!p) partyId = null;
+        }
+        if (!partyId) {
+          const partyName = (r.party_name || ledger).trim();
+          const existingParty = db
+            .prepare('SELECT id FROM parties WHERE company_id = ? AND lower(name) = lower(?) LIMIT 1')
+            .get(companyId, partyName) as { id: number } | undefined;
+          if (existingParty) partyId = existingParty.id;
+          else {
+            const ins = db
+              .prepare(
+                `INSERT INTO parties (company_id, name, type, gstin, gst_treatment, state_code, state_name, phone, email, address, opening_balance)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, '', '', '', 0)`,
+              )
+              .run(
+                companyId,
+                partyName,
+                isDebit ? 'supplier' : 'customer',
+                r.gstin || '',
+                r.gstin ? 'registered' : 'unregistered',
+                company.state_code,
+                company.state_name,
+              );
+            partyId = Number(ins.lastInsertRowid);
+          }
+          r.party_id = partyId;
+        }
+        const ins = db
+          .prepare(
+            `INSERT INTO payments (company_id, payment_no, payment_type, payment_date, party_id, mode, amount, reference_no, notes)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            companyId,
+            `BNK-${session_id}-${r.row_no}`,
+            isDebit ? 'out' : 'in',
+            r.date,
+            partyId,
+            mode,
+            amount,
+            r.ref_no || r.cheque_no || '',
+            r.narration,
+          );
+        ref = `payment:${ins.lastInsertRowid}`;
+      } else if (r.target_type === 'income' && !isDebit) {
+        const ins = db
+          .prepare('INSERT INTO other_incomes (company_id, income_date, category, amount, payment_mode, notes) VALUES (?, ?, ?, ?, ?, ?)')
+          .run(companyId, r.date, ledger, amount, 'bank', r.narration);
+        ref = `other_income:${ins.lastInsertRowid}`;
+      } else {
+        // expense / suspense / tax / EMI / charges (and income-target debits, expense-target credits flip side)
+        if (!isDebit && (r.target_type === 'expense' || r.target_type === 'suspense')) {
+          const ins = db
+            .prepare('INSERT INTO other_incomes (company_id, income_date, category, amount, payment_mode, notes) VALUES (?, ?, ?, ?, ?, ?)')
+            .run(companyId, r.date, ledger, amount, 'bank', r.narration);
+          ref = `other_income:${ins.lastInsertRowid}`;
+        } else {
+          const ins = db
+            .prepare(
+              'INSERT INTO expenses (company_id, expense_date, category, vendor_name, amount, gst_amount, payment_mode, notes) VALUES (?, ?, ?, ?, ?, 0, ?, ?)',
+            )
+            .run(companyId, r.date, ledger, r.party_name || '', amount, 'bank', r.narration);
+          ref = `expense:${ins.lastInsertRowid}`;
+        }
+      }
+
+      r.posted_ref = ref;
+      posted++;
+      bankDelta += isDebit ? -amount : amount;
+
+      // Remember the approved ledger choice for this party/narration.
+      if (ledger.toLowerCase() !== 'suspense') {
+        db.prepare(
+          `INSERT INTO bank_learned_ledgers (company_id, pattern_key, party_name, ledger_label, target_type, party_id)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(company_id, pattern_key)
+           DO UPDATE SET ledger_label = excluded.ledger_label, target_type = excluded.target_type,
+             party_id = excluded.party_id, party_name = excluded.party_name,
+             times_used = times_used + 1, updated_at = datetime('now')`,
+        ).run(companyId, patternKeyFor(r.party_name, r.narration), r.party_name || '', ledger, r.target_type, r.party_id ?? null);
+      }
+    }
+
+    if (bankAccountId && bankDelta !== 0) {
+      db.prepare('UPDATE bank_accounts SET current_balance = round(current_balance + ?, 2) WHERE id = ? AND company_id = ?').run(
+        Math.round(bankDelta * 100) / 100,
+        bankAccountId,
+        companyId,
+      );
+    }
+
+    const prevPayload = JSON.parse(String(session.payload_json || '{}')) as Record<string, unknown>;
+    db.prepare(
+      `UPDATE bank_import_sessions SET status = 'posted', posted_count = ?, skipped_count = ?,
+         bank_account_id = ?, payload_json = ?, posted_at = datetime('now') WHERE id = ?`,
+    ).run(
+      posted,
+      rows.length - posted,
+      bankAccountId,
+      JSON.stringify({ ...prevPayload, rows: postedRows }),
+      Number(session_id),
+    );
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    res.status(500).json({ error: (err as Error).message || 'Posting failed', code: 'post_failed' });
+    return;
+  }
+
+  logAudit(companyId, 'BANK_IMPORT_POST', 'bank_import_session', Number(session_id),
+    `Posted ${posted} of ${rows.length} bank statement entries from ${session.file_name}`);
+  const bankAfter = bankAccountId
+    ? (db.prepare('SELECT current_balance FROM bank_accounts WHERE id = ?').get(bankAccountId) as { current_balance: number })
+        .current_balance
+    : null;
+  const closing = (session.closing_balance as number | null) ?? null;
+  res.json({
+    posted,
+    skipped: rows.length - posted,
+    bank_balance_after: bankAfter,
+    statement_closing_balance: closing,
+    balance_difference:
+      bankAfter !== null && closing !== null ? Math.round((bankAfter - closing) * 100) / 100 : null,
+  });
+});
+
+app.get('/api/bank-import/history', (req, res) => {
+  const companyId = Number(req.query.companyId);
+  const rows = db
+    .prepare(
+      `SELECT id, company_id, bank_account_id, bank_name, file_name, source_type, period_from, period_to,
+              opening_balance, closing_balance, total_debit, total_credit, row_count, posted_count,
+              skipped_count, status, created_at, posted_at
+       FROM bank_import_sessions WHERE company_id = ? ORDER BY id DESC LIMIT 100`,
+    )
+    .all(companyId);
+  res.json(rows);
+});
+
+app.get('/api/bank-import/history/:id', (req, res) => {
+  const companyId = Number(req.query.companyId);
+  const row = db
+    .prepare('SELECT * FROM bank_import_sessions WHERE id = ? AND company_id = ?')
+    .get(Number(req.params.id), companyId) as Record<string, unknown> | undefined;
+  if (!row) {
+    res.status(404).json({ error: 'Import not found for this company', code: 'session_not_found' });
+    return;
+  }
+  const { payload_json, file_hash, ...rest } = row;
+  void file_hash;
+  res.json({ ...rest, payload: JSON.parse(String(payload_json || '{}')) });
+});
+
+app.get('/api/bank-import/mappings', (req, res) => {
+  const companyId = Number(req.query.companyId);
+  const rows = db
+    .prepare(
+      'SELECT id, bank_key, bank_name, headers_json, mapping_json, updated_at FROM bank_import_mappings WHERE company_id = ? ORDER BY updated_at DESC',
+    )
+    .all(companyId) as Array<Record<string, unknown>>;
+  res.json(
+    rows.map((r) => ({
+      id: r.id,
+      bank_key: r.bank_key,
+      bank_name: r.bank_name,
+      headers: JSON.parse(String(r.headers_json || '[]')),
+      mapping: JSON.parse(String(r.mapping_json || '{}')),
+      updated_at: r.updated_at,
+    })),
+  );
+});
+
 // Bulk CSV Voucher Importer
 app.post('/api/ca/bulk-import-invoices', (req, res) => {
   const { company_id, csv } = req.body as { company_id: number; csv: string };
@@ -2563,9 +3349,9 @@ app.post('/api/ca/bulk-import-invoices', (req, res) => {
       party = db.prepare('SELECT * FROM parties WHERE id = ?').get(Number(pRes.lastInsertRowid)) as unknown as Party;
     }
 
-    const calc = computeInvoiceTax(company.state_code, r.place_of_supply, company.tax_regime, r.doc_type, [
+    const calc = computeInvoiceTax(company.state_code, r.place_of_supply, getCompanyRegistrationType(company), r.doc_type, [
       { item_name: r.item_name, hsn_sac: r.hsn_sac, qty: r.qty, rate: r.rate, discount_pct: 0, gst_rate: r.gst_rate, cess_rate: 0 },
-    ]);
+    ], { cessEnabled: company.cess_enabled !== 0 && company.cess_enabled !== false });
     const invRes = db
       .prepare(
         `INSERT INTO invoices (company_id, invoice_no, doc_type, invoice_date, party_id, place_of_supply, is_interstate, subtotal, cgst_total, sgst_total, igst_total, cess_total, round_off, grand_total, status, notes)
@@ -2598,6 +3384,1437 @@ app.post('/api/ca/bulk-import-invoices', (req, res) => {
 
   logAudit(company_id, 'BULK_IMPORT', 'invoice', null, `Bulk imported ${imported} GST voucher(s)`);
   res.json({ imported, skipped });
+});
+
+// ---------------------------------------------------------------------------
+// Accountant automation Phase 2-5 shared helpers: tabular file reading
+// (Excel/CSV) and remembered column mappings. Every import follows
+// upload -> (mapping if the format is new) -> review -> explicit post.
+// Nothing is auto-posted to books.
+// ---------------------------------------------------------------------------
+
+async function tabularSheetsFromFile(buf: Buffer, fileName: string): Promise<string[][][]> {
+  const isZip = buf.length >= 2 && buf[0] === 0x50 && buf[1] === 0x4b;
+  const isOle = buf.length >= 4 && buf[0] === 0xd0 && buf[1] === 0xcf && buf[2] === 0x11 && buf[3] === 0xe0;
+  if (isZip || isOle || /\.(xlsx|xls)$/i.test(fileName)) {
+    const sheets = await readXlsxSheets(new Uint8Array(buf));
+    return sheets.map((s) => s.rows);
+  }
+  const text = buf.toString('utf8').replace(/^﻿/, '');
+  const delimited = splitDelimitedText(text);
+  if (delimited) return [delimited.rows];
+  // Small/odd CSVs the bank-oriented detector rejects: fall back to a plain
+  // comma/tab split so the column-mapping screen can still handle them.
+  const lines = text.split(/\r?\n/).filter((l) => l.trim() !== '');
+  if (lines.length >= 2 && lines.some((l) => l.includes(',') || l.includes('\t'))) {
+    const delim = lines[0].includes('\t') ? '\t' : ',';
+    return [lines.map((l) => l.split(delim).map((c) => c.trim().replace(/^"|"$/g, '')))];
+  }
+  throw new Error('This file does not look like Excel or CSV. Please upload the register as .xlsx or .csv.');
+}
+
+function pickBestSheet(sheets: string[][][], score: (rows: string[][]) => number): string[][] {
+  let best = sheets[0] ?? [];
+  let bestScore = -Infinity;
+  for (const rows of sheets) {
+    const s = score(rows);
+    if (s > bestScore) {
+      bestScore = s;
+      best = rows;
+    }
+  }
+  return best;
+}
+
+function getSavedImportMapping(
+  companyId: number,
+  kind: string,
+  sourceKey: string,
+  signature: string,
+): Record<string, string> | null {
+  const saved = db
+    .prepare(
+      `SELECT mapping_json FROM import_column_mappings
+       WHERE company_id = ? AND kind = ? AND header_signature = ?
+       ORDER BY CASE WHEN source_key = ? THEN 0 ELSE 1 END, updated_at DESC LIMIT 1`,
+    )
+    .get(companyId, kind, signature, sourceKey) as { mapping_json: string } | undefined;
+  if (!saved) return null;
+  try {
+    return JSON.parse(saved.mapping_json) as Record<string, string>;
+  } catch {
+    return null;
+  }
+}
+
+function saveImportMapping(
+  companyId: number,
+  kind: string,
+  sourceKey: string,
+  signature: string,
+  headers: string[],
+  mapping: Record<string, string>,
+) {
+  db.prepare(
+    `INSERT INTO import_column_mappings (company_id, kind, source_key, header_signature, headers_json, mapping_json)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(company_id, kind, source_key, header_signature)
+     DO UPDATE SET headers_json = excluded.headers_json, mapping_json = excluded.mapping_json, updated_at = datetime('now')`,
+  ).run(companyId, kind, sourceKey, signature, JSON.stringify(headers), JSON.stringify(mapping));
+}
+
+function decodeUpload(dataBase64: string | undefined): Buffer | null {
+  if (!dataBase64) return null;
+  const clean = String(dataBase64).includes(',') ? String(dataBase64).split(',')[1] : String(dataBase64);
+  const buf = Buffer.from(clean, 'base64');
+  return buf.length > 0 && buf.length <= 20 * 1024 * 1024 ? buf : null;
+}
+
+/** Latest GSTR-2B portal docs saved in a GST recon session, for 2B hints. */
+function latestTwoBDocs(companyId: number): TwoBLite[] {
+  const row = db
+    .prepare('SELECT payload_json FROM gst_recon_sessions WHERE company_id = ? ORDER BY updated_at DESC, id DESC LIMIT 1')
+    .get(companyId) as { payload_json: string } | undefined;
+  if (!row) return [];
+  try {
+    const payload = JSON.parse(row.payload_json) as {
+      result?: { rows?: Array<{ portal?: TwoBLite & { supplier_gstin: string }; gstr2b?: TwoBLite | null }> };
+    };
+    const docs: TwoBLite[] = [];
+    for (const r of payload.result?.rows ?? []) {
+      const doc = r.gstr2b || r.portal;
+      if (doc && doc.supplier_gstin && doc.invoice_no) {
+        docs.push({ supplier_gstin: doc.supplier_gstin, invoice_no: doc.invoice_no, total_value: Number(doc.total_value || 0) });
+      }
+    }
+    return docs;
+  } catch {
+    return [];
+  }
+}
+
+// --- Phase 2: bill / sales-purchase register import with column mapping ---
+app.post('/api/bill-import/parse', async (req, res) => {
+  try {
+    const { company_id, doc_type, file_name, data_base64, mapping: userMapping, save_mapping, source_name } = req.body as {
+      company_id: number;
+      doc_type?: 'sale' | 'purchase';
+      file_name?: string;
+      data_base64?: string;
+      mapping?: RegisterMapping;
+      save_mapping?: boolean;
+      source_name?: string;
+    };
+    const companyId = Number(company_id);
+    const company = db.prepare('SELECT * FROM companies WHERE id = ?').get(companyId) as unknown as Company | undefined;
+    if (!company) {
+      res.status(404).json({ error: 'Company not found', code: 'company_not_found' });
+      return;
+    }
+    const buf = decodeUpload(data_base64);
+    if (!buf) {
+      res.status(400).json({ error: 'Please choose an Excel or CSV file (max 20 MB).', code: 'bad_file' });
+      return;
+    }
+    const fileName = String(file_name || 'register.csv');
+    const sheets = await tabularSheetsFromFile(buf, fileName);
+    const rows = pickBestSheet(sheets, (r) => {
+      const det = detectRegisterMapping(r);
+      return (det.confident ? 1000 : 0) + Object.keys(det.mapping).length * 10 + r.length;
+    });
+    const det = detectRegisterMapping(rows);
+    const headers = det.headers;
+    const sampleRows = rows.slice(det.headerIndex + 1, det.headerIndex + 7);
+    const signature = headerSignature(headers);
+    const sourceKey = bankKeyOf(String(source_name || doc_type || 'register'));
+
+    let chosen: RegisterMapping | null = null;
+    let mappingSource: 'saved' | 'auto' | 'user' | 'none' = 'none';
+    if (userMapping && Object.keys(userMapping).length > 0) {
+      chosen = userMapping;
+      mappingSource = 'user';
+      if (save_mapping) saveImportMapping(companyId, 'bill_register', sourceKey, signature, headers, chosen);
+    } else {
+      const saved = getSavedImportMapping(companyId, 'bill_register', sourceKey, signature);
+      if (saved) {
+        chosen = saved as RegisterMapping;
+        mappingSource = 'saved';
+      } else if (det.confident) {
+        chosen = det.mapping;
+        mappingSource = 'auto';
+      }
+    }
+    if (!chosen) {
+      res.json({
+        needs_mapping: true,
+        mapping_source: mappingSource,
+        headers,
+        sample_rows: sampleRows,
+        mapping: det.mapping,
+        missing: det.missing,
+        bills: [],
+        warnings: ['This register format is new. Please confirm which column is which — it will be remembered for next time.'],
+      });
+      return;
+    }
+
+    const bills = rowsToRegisterBills(rows, det.headerIndex, chosen, {
+      defaultDocType: doc_type === 'purchase' ? 'purchase' : 'sale',
+      companyStateCode: company.state_code,
+    });
+    const existing = db
+      .prepare(
+        `SELECT i.invoice_no, i.doc_type, i.invoice_date, i.grand_total, p.name AS party_name, p.gstin AS party_gstin
+         FROM invoices i JOIN parties p ON p.id = i.party_id WHERE i.company_id = ? AND i.status != 'cancelled'`,
+      )
+      .all(companyId) as Array<{
+      invoice_no: string;
+      doc_type: string;
+      invoice_date: string;
+      grand_total: number;
+      party_name: string;
+      party_gstin: string;
+    }>;
+    markRegisterDuplicates(bills, existing);
+    applyTwoBHints(bills, latestTwoBDocs(companyId));
+
+    res.json({
+      needs_mapping: false,
+      mapping_source: mappingSource,
+      headers,
+      sample_rows: sampleRows,
+      mapping: chosen,
+      bills,
+      summary: {
+        bill_count: bills.length,
+        duplicate_count: bills.filter((b) => b.duplicate).length,
+        warning_count: bills.filter((b) => b.warnings.length > 0).length,
+        total_value: Math.round(bills.reduce((s, b) => s + b.grand_total, 0) * 100) / 100,
+      },
+      warnings: bills.length === 0 ? ['No bills could be read from this file. Please check the column mapping.'] : [],
+    });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message || 'Register import failed', code: 'parse_failed' });
+  }
+});
+
+app.post('/api/bill-import/post', (req, res) => {
+  const { company_id, bills } = req.body as { company_id: number; bills: RegisterBill[] };
+  const companyId = Number(company_id);
+  const company = db.prepare('SELECT * FROM companies WHERE id = ?').get(companyId) as unknown as Company | undefined;
+  if (!company || !Array.isArray(bills)) {
+    res.status(400).json({ error: 'company_id and reviewed bills are required', code: 'bad_request' });
+    return;
+  }
+  let posted = 0;
+  const skipped: string[] = [];
+  for (const bill of bills) {
+    if (!bill.selected) continue;
+    if (!bill.invoice_no || !bill.invoice_date) {
+      skipped.push(`${bill.invoice_no || '(no number)'} — invoice number/date missing`);
+      continue;
+    }
+    if (company.books_locked_until && bill.invoice_date <= company.books_locked_until) {
+      skipped.push(`${bill.invoice_no} — books are locked until ${company.books_locked_until}`);
+      continue;
+    }
+    const dup = db
+      .prepare('SELECT id FROM invoices WHERE company_id = ? AND invoice_no = ? AND doc_type = ?')
+      .get(companyId, bill.invoice_no, bill.doc_type);
+    if (dup) {
+      skipped.push(`${bill.invoice_no} — already in books`);
+      continue;
+    }
+    let party = bill.party_gstin
+      ? (db.prepare('SELECT * FROM parties WHERE company_id = ? AND gstin = ?').get(companyId, bill.party_gstin) as unknown as Party | undefined)
+      : undefined;
+    if (!party && bill.party_name) {
+      party = db
+        .prepare('SELECT * FROM parties WHERE company_id = ? AND LOWER(name) = LOWER(?)')
+        .get(companyId, bill.party_name) as unknown as Party | undefined;
+    }
+    if (!party) {
+      const pos = bill.place_of_supply || company.state_code;
+      const stName = INDIAN_STATES.find((s) => s.code === pos)?.name || company.state_name;
+      const pRes = db
+        .prepare('INSERT INTO parties (company_id, name, type, gstin, gst_treatment, state_code, state_name) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run(
+          companyId,
+          bill.party_name || bill.party_gstin || 'Unknown Party',
+          bill.doc_type === 'purchase' ? 'supplier' : 'customer',
+          bill.party_gstin || '',
+          bill.party_gstin ? 'registered' : 'unregistered',
+          pos,
+          stName,
+        );
+      party = db.prepare('SELECT * FROM parties WHERE id = ?').get(Number(pRes.lastInsertRowid)) as unknown as Party;
+    }
+    const calc = computeInvoiceTax(
+      company.state_code,
+      bill.place_of_supply || party.state_code,
+      getCompanyRegistrationType(company),
+      bill.doc_type,
+      bill.lines.map((l) => ({
+        item_name: l.item_name,
+        hsn_sac: l.hsn_sac,
+        qty: l.qty,
+        rate: l.rate,
+        discount_pct: l.discount_pct || 0,
+        gst_rate: l.gst_rate,
+        cess_rate: 0,
+      })),
+      { cessEnabled: company.cess_enabled !== 0 && company.cess_enabled !== false },
+    );
+    const invRes = db
+      .prepare(
+        `INSERT INTO invoices (company_id, invoice_no, doc_type, invoice_date, party_id, place_of_supply, is_interstate, subtotal, cgst_total, sgst_total, igst_total, cess_total, round_off, grand_total, status, notes)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'posted', 'Register import (reviewed)')`,
+      )
+      .run(
+        companyId,
+        bill.invoice_no,
+        bill.doc_type,
+        bill.invoice_date,
+        party.id,
+        bill.place_of_supply || party.state_code,
+        calc.is_interstate ? 1 : 0,
+        calc.subtotal,
+        calc.cgst_total,
+        calc.sgst_total,
+        calc.igst_total,
+        calc.cess_total,
+        calc.round_off,
+        calc.grand_total,
+      );
+    const invId = Number(invRes.lastInsertRowid);
+    const insLine = db.prepare(
+      `INSERT INTO invoice_items (invoice_id, item_id, item_name, hsn_sac, qty, rate, discount_pct, taxable_value, gst_rate, cgst, sgst, igst, cess, line_total)
+       VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    for (const l of calc.lines) {
+      insLine.run(invId, l.item_name, l.hsn_sac, l.qty, l.rate, l.discount_pct, l.taxable_value, l.gst_rate, l.cgst, l.sgst, l.igst, l.cess, l.line_total);
+    }
+    posted++;
+  }
+  logAudit(companyId, 'BILL_IMPORT', 'invoice', null, `Register import posted ${posted} reviewed bill(s), skipped ${skipped.length}`);
+  res.json({ posted, skipped });
+});
+
+// Bill PDF (text-based) / photo: extract only what is really there.
+// Scanned/photo bills without a working OCR engine return needs_ocr —
+// never invented bill data.
+app.post('/api/bill-import/parse-document', async (req, res) => {
+  try {
+    const { file_name, data_base64, password } = req.body as { file_name?: string; data_base64?: string; password?: string };
+    const buf = decodeUpload(data_base64);
+    if (!buf) {
+      res.status(400).json({ error: 'Please choose a bill PDF or photo (max 20 MB).', code: 'bad_file' });
+      return;
+    }
+    const fileName = String(file_name || 'bill');
+    const isPdf = buf.subarray(0, 4).toString('latin1') === '%PDF' || /\.pdf$/i.test(fileName);
+    const isImage = /\.(png|jpe?g|webp|bmp)$/i.test(fileName);
+    let text = '';
+    let engine = 'text-parser';
+    if (isPdf) {
+      try {
+        const lines = await extractPdfTextLines(buf, String(password || ''));
+        text = lines.join('\n');
+        engine = 'pdf-text';
+      } catch (err) {
+        if (err instanceof BankImportError) {
+          res.status(err.status).json({ error: err.message, code: err.code });
+          return;
+        }
+        text = extractTextFromPdfBuffer(buf);
+        engine = 'pdf-stream';
+      }
+    } else if (isImage) {
+      const imgRes = await extractTextFromImageBuffer(buf, path.extname(fileName) || '.png');
+      text = imgRes.text;
+      engine = imgRes.engine;
+    } else {
+      text = buf.toString('utf8');
+      engine = 'text-file';
+    }
+
+    if (classifyDocumentText(text) === 'needs_ocr') {
+      const cap = ocrCapability();
+      res.json({
+        status: 'needs_ocr',
+        engine,
+        ocr: cap,
+        message: isImage
+          ? cap.photo_ocr_available
+            ? 'OCR could not read this photo clearly. Please upload a sharper photo, or enter the bill manually.'
+            : 'This is a photo bill and photo OCR is not available on this computer (it needs Windows built-in OCR or a paid OCR service, which is not connected). No data was guessed. Please use a text-based PDF, Excel/CSV register, e-invoice QR text, or enter the bill manually.'
+          : 'This PDF looks scanned (no readable text inside), so it needs OCR, which is not available here. No data was guessed. Please upload the original text-based PDF from the supplier, an Excel/CSV register, or enter the bill manually.',
+        bill: null,
+      });
+      return;
+    }
+    const bill = parsePurchaseBillText(text, engine);
+    res.json({
+      status: 'extracted',
+      engine,
+      ocr: ocrCapability(),
+      message: 'Bill details extracted. Please review every field before posting — nothing is posted automatically.',
+      bill,
+    });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message || 'Could not read this bill file', code: 'parse_failed' });
+  }
+});
+
+app.post('/api/bill-import/parse-qr', (req, res) => {
+  const result = parseEinvoiceQrText(String(req.body?.text || ''));
+  if (!result.ok) {
+    res.status(400).json({ error: result.error, code: 'qr_unreadable' });
+    return;
+  }
+  res.json({ ...result.data, note: 'QR details decoded from the pasted text. The digital signature was not verified — match with the printed bill before posting.' });
+});
+
+app.get('/api/bill-import/ocr-status', (_req, res) => {
+  res.json(ocrCapability());
+});
+
+// --- Phase 3: Tally XML export (masters + vouchers) and import ---
+app.get('/api/tally/export', (req, res) => {
+  const companyId = Number(req.query.companyId);
+  const kind = String(req.query.kind || 'both');
+  const from = String(req.query.from || '');
+  const to = String(req.query.to || '');
+  const company = db.prepare('SELECT * FROM companies WHERE id = ?').get(companyId) as unknown as Company | undefined;
+  if (!company) {
+    res.status(404).json({ error: 'Company not found' });
+    return;
+  }
+  const parties = db.prepare('SELECT name, type, gstin, state_name, opening_balance FROM parties WHERE company_id = ?').all(companyId) as Array<{
+    name: string;
+    type: string;
+    gstin: string;
+    state_name: string;
+    opening_balance: number;
+  }>;
+  const items = db.prepare('SELECT name, hsn_sac, unit, gst_rate, sale_price FROM items WHERE company_id = ?').all(companyId) as Array<{
+    name: string;
+    hsn_sac: string;
+    unit: string;
+    gst_rate: number;
+    sale_price: number;
+  }>;
+  const invRows = db
+    .prepare(
+      `SELECT i.*, p.name AS party_name FROM invoices i JOIN parties p ON p.id = i.party_id
+       WHERE i.company_id = ? AND i.status != 'cancelled' AND i.status != 'draft'
+       ${from ? 'AND i.invoice_date >= ?' : ''} ${to ? 'AND i.invoice_date <= ?' : ''}
+       ORDER BY i.invoice_date ASC, i.id ASC`,
+    )
+    .all(companyId, ...[from, to].filter(Boolean)) as unknown as Array<Invoice & { party_name: string }>;
+  const getLines = db.prepare('SELECT item_name, qty, rate, taxable_value FROM invoice_items WHERE invoice_id = ?');
+  const vouchers = invRows.map((inv) =>
+    invoiceToTallyVoucher({ ...inv, items: getLines.all(inv.id) as Array<{ item_name: string; qty: number; rate: number; taxable_value: number }> }),
+  );
+  const payRows = db
+    .prepare(
+      `SELECT pay.*, p.name AS party_name FROM payments pay JOIN parties p ON p.id = pay.party_id
+       WHERE pay.company_id = ? ${from ? 'AND pay.payment_date >= ?' : ''} ${to ? 'AND pay.payment_date <= ?' : ''}
+       ORDER BY pay.payment_date ASC, pay.id ASC`,
+    )
+    .all(companyId, ...[from, to].filter(Boolean)) as Array<{
+    payment_no: string;
+    payment_type: string;
+    payment_date: string;
+    party_name: string;
+    mode: string;
+    amount: number;
+    notes: string;
+  }>;
+  vouchers.push(...payRows.map((p) => paymentToTallyVoucher(p)));
+
+  const xml =
+    kind === 'masters'
+      ? buildTallyMastersXml(company.name, parties, items)
+      : kind === 'vouchers'
+        ? buildTallyVouchersXml(company.name, vouchers)
+        : buildTallyCombinedXml(company.name, parties, items, vouchers);
+  res.setHeader('Content-Type', 'application/xml');
+  res.setHeader('Content-Disposition', `attachment; filename="tally-${kind}-${companyId}.xml"`);
+  res.send(xml);
+});
+
+app.post('/api/tally/import/parse', (req, res) => {
+  const { company_id, xml_text, data_base64 } = req.body as { company_id: number; xml_text?: string; data_base64?: string };
+  const companyId = Number(company_id);
+  const company = db.prepare('SELECT id FROM companies WHERE id = ?').get(companyId);
+  if (!company) {
+    res.status(404).json({ error: 'Company not found', code: 'company_not_found' });
+    return;
+  }
+  let xml = String(xml_text || '');
+  if (!xml && data_base64) {
+    const buf = decodeUpload(data_base64);
+    if (buf) xml = buf.toString('utf8');
+  }
+  if (!xml.trim()) {
+    res.status(400).json({ error: 'Please upload a Tally XML file or paste its text.', code: 'bad_file' });
+    return;
+  }
+  const parsed = parseTallyXml(xml);
+  if (parsed.ledgers.length === 0 && parsed.stock_items.length === 0 && parsed.vouchers.length === 0) {
+    res.status(400).json({
+      error: 'No ledgers, stock items or vouchers found. Please export from Tally as XML (Display > Day Book / Masters > Export) and upload that file.',
+      code: 'not_tally_xml',
+    });
+    return;
+  }
+  const existingParties = new Set(
+    (db.prepare('SELECT LOWER(name) AS n FROM parties WHERE company_id = ?').all(companyId) as Array<{ n: string }>).map((r) => r.n),
+  );
+  const existingItems = new Set(
+    (db.prepare('SELECT LOWER(name) AS n FROM items WHERE company_id = ?').all(companyId) as Array<{ n: string }>).map((r) => r.n),
+  );
+  for (const l of parsed.ledgers) {
+    if (existingParties.has(l.name.toLowerCase())) l.selected = false;
+  }
+  for (const it of parsed.stock_items) {
+    if (existingItems.has(it.name.toLowerCase())) it.selected = false;
+  }
+  for (const v of parsed.vouchers) {
+    if (v.kind === 'invoice' && v.number) {
+      const dup = db
+        .prepare('SELECT id FROM invoices WHERE company_id = ? AND invoice_no = ? AND doc_type = ?')
+        .get(companyId, v.number, v.doc_type);
+      if (dup) {
+        v.duplicate = `Already in books as ${v.number}`;
+        v.selected = false;
+      }
+    }
+    if (v.kind === 'payment' && v.number) {
+      const dup = db.prepare('SELECT id FROM payments WHERE company_id = ? AND payment_no = ?').get(companyId, v.number);
+      if (dup) {
+        v.duplicate = `Payment ${v.number} already in books`;
+        v.selected = false;
+      }
+    }
+  }
+  res.json({
+    ...parsed,
+    summary: {
+      ledgers: parsed.ledgers.length,
+      stock_items: parsed.stock_items.length,
+      vouchers: parsed.vouchers.length,
+      unsupported: parsed.vouchers.filter((v) => v.kind === 'unsupported').length,
+      duplicates: parsed.vouchers.filter((v) => v.duplicate).length,
+    },
+  });
+});
+
+app.post('/api/tally/import/post', (req, res) => {
+  const { company_id, ledgers, stock_items, vouchers } = req.body as {
+    company_id: number;
+    ledgers?: ParsedTallyLedger[];
+    stock_items?: ParsedTallyStockItem[];
+    vouchers?: TallyImportDraft[];
+  };
+  const companyId = Number(company_id);
+  const company = db.prepare('SELECT * FROM companies WHERE id = ?').get(companyId) as unknown as Company | undefined;
+  if (!company) {
+    res.status(404).json({ error: 'Company not found', code: 'company_not_found' });
+    return;
+  }
+  const result = { parties_created: 0, items_created: 0, invoices_posted: 0, payments_posted: 0, skipped: [] as string[] };
+
+  const ensureParty = (name: string, type: 'customer' | 'supplier', gstin = '', stateName = ''): Party => {
+    let party = gstin
+      ? (db.prepare('SELECT * FROM parties WHERE company_id = ? AND gstin = ?').get(companyId, gstin) as unknown as Party | undefined)
+      : undefined;
+    if (!party) {
+      party = db
+        .prepare('SELECT * FROM parties WHERE company_id = ? AND LOWER(name) = LOWER(?)')
+        .get(companyId, name) as unknown as Party | undefined;
+    }
+    if (party) return party;
+    const state = INDIAN_STATES.find((s) => s.name.toLowerCase() === stateName.toLowerCase());
+    const pos = gstin.length >= 2 ? gstin.slice(0, 2) : state?.code || company.state_code;
+    const stName = INDIAN_STATES.find((s) => s.code === pos)?.name || stateName || company.state_name;
+    const pRes = db
+      .prepare('INSERT INTO parties (company_id, name, type, gstin, gst_treatment, state_code, state_name) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(companyId, name, type, gstin, gstin ? 'registered' : 'unregistered', pos, stName);
+    result.parties_created++;
+    return db.prepare('SELECT * FROM parties WHERE id = ?').get(Number(pRes.lastInsertRowid)) as unknown as Party;
+  };
+
+  for (const l of ledgers ?? []) {
+    if (!l.selected || l.kind === 'other') continue;
+    ensureParty(l.name, l.kind === 'supplier' ? 'supplier' : 'customer', l.gstin || '', l.state_name || '');
+  }
+  for (const it of stock_items ?? []) {
+    if (!it.selected) continue;
+    const exists = db.prepare('SELECT id FROM items WHERE company_id = ? AND LOWER(name) = LOWER(?)').get(companyId, it.name);
+    if (exists) continue;
+    db.prepare(
+      'INSERT INTO items (company_id, name, sku, hsn_sac, unit, sale_price, purchase_price, gst_rate, cess_rate, stock_qty, min_stock) VALUES (?, ?, ?, ?, ?, 0, 0, ?, 0, 0, 0)',
+    ).run(companyId, it.name, '', it.hsn_sac || '8471', it.unit || 'PCS', it.gst_rate || 18);
+    result.items_created++;
+  }
+
+  for (const v of vouchers ?? []) {
+    if (!v.selected || v.kind === 'unsupported') continue;
+    if (!v.date || !v.number) {
+      result.skipped.push(`${v.number || v.voucher_type} — date/number missing`);
+      continue;
+    }
+    if (company.books_locked_until && v.date <= company.books_locked_until) {
+      result.skipped.push(`${v.number} — books are locked until ${company.books_locked_until}`);
+      continue;
+    }
+    if (v.kind === 'invoice' && v.doc_type) {
+      const dup = db
+        .prepare('SELECT id FROM invoices WHERE company_id = ? AND invoice_no = ? AND doc_type = ?')
+        .get(companyId, v.number, v.doc_type);
+      if (dup) {
+        result.skipped.push(`${v.number} — already in books`);
+        continue;
+      }
+      const party = ensureParty(v.party_name || 'Unknown Party', v.doc_type === 'purchase' || v.doc_type === 'debit_note' ? 'supplier' : 'customer');
+      const taxTotal = v.cgst + v.sgst + v.igst;
+      const gstRate = v.taxable > 0 ? Math.round((taxTotal / v.taxable) * 10000) / 100 : 0;
+      const calc = computeInvoiceTax(
+        company.state_code,
+        party.state_code,
+        getCompanyRegistrationType(company),
+        v.doc_type,
+        v.lines.map((l) => ({
+          item_name: l.item_name,
+          hsn_sac: '8471',
+          qty: l.qty,
+          rate: l.rate,
+          discount_pct: 0,
+          gst_rate: gstRate,
+          cess_rate: 0,
+        })),
+        { cessEnabled: company.cess_enabled !== 0 && company.cess_enabled !== false },
+      );
+      const invRes = db
+        .prepare(
+          `INSERT INTO invoices (company_id, invoice_no, doc_type, invoice_date, party_id, place_of_supply, is_interstate, subtotal, cgst_total, sgst_total, igst_total, cess_total, round_off, grand_total, status, notes)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'posted', ?)`,
+        )
+        .run(
+          companyId,
+          v.number,
+          v.doc_type,
+          v.date,
+          party.id,
+          party.state_code,
+          calc.is_interstate ? 1 : 0,
+          calc.subtotal,
+          calc.cgst_total,
+          calc.sgst_total,
+          calc.igst_total,
+          calc.cess_total,
+          calc.round_off,
+          calc.grand_total,
+          `Imported from Tally (${v.voucher_type})${v.narration ? `: ${v.narration}` : ''}`,
+        );
+      const invId = Number(invRes.lastInsertRowid);
+      const insLine = db.prepare(
+        `INSERT INTO invoice_items (invoice_id, item_id, item_name, hsn_sac, qty, rate, discount_pct, taxable_value, gst_rate, cgst, sgst, igst, cess, line_total)
+         VALUES (?, NULL, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      for (const l of calc.lines) {
+        insLine.run(invId, l.item_name, l.hsn_sac, l.qty, l.rate, l.taxable_value, l.gst_rate, l.cgst, l.sgst, l.igst, l.cess, l.line_total);
+      }
+      result.invoices_posted++;
+    } else if (v.kind === 'payment' && v.payment_type) {
+      const dup = db.prepare('SELECT id FROM payments WHERE company_id = ? AND payment_no = ?').get(companyId, v.number);
+      if (dup) {
+        result.skipped.push(`${v.number} — payment already in books`);
+        continue;
+      }
+      const party = ensureParty(v.party_name || 'Unknown Party', v.payment_type === 'in' ? 'customer' : 'supplier');
+      db.prepare(
+        `INSERT INTO payments (company_id, payment_no, payment_type, payment_date, party_id, invoice_id, mode, amount, reference_no, notes)
+         VALUES (?, ?, ?, ?, ?, NULL, 'bank', ?, '', ?)`,
+      ).run(companyId, v.number, v.payment_type, v.date, party.id, v.total, `Imported from Tally (${v.voucher_type})${v.narration ? `: ${v.narration}` : ''}`);
+      result.payments_posted++;
+    }
+  }
+  logAudit(
+    companyId,
+    'TALLY_IMPORT',
+    'invoice',
+    null,
+    `Tally import: ${result.invoices_posted} invoice(s), ${result.payments_posted} payment(s), ${result.parties_created} party(ies), ${result.items_created} item(s)`,
+  );
+  res.json(result);
+});
+
+// --- Phase 3: e-commerce settlement sheet import ---
+app.post('/api/ecommerce/parse', async (req, res) => {
+  try {
+    const { company_id, marketplace, file_name, data_base64, mapping: userMapping, save_mapping, amounts_include_tax, default_gst_rate } =
+      req.body as {
+        company_id: number;
+        marketplace?: string;
+        file_name?: string;
+        data_base64?: string;
+        mapping?: SettlementMapping;
+        save_mapping?: boolean;
+        amounts_include_tax?: boolean;
+        default_gst_rate?: number;
+      };
+    const companyId = Number(company_id);
+    const company = db.prepare('SELECT * FROM companies WHERE id = ?').get(companyId) as unknown as Company | undefined;
+    if (!company) {
+      res.status(404).json({ error: 'Company not found', code: 'company_not_found' });
+      return;
+    }
+    const buf = decodeUpload(data_base64);
+    if (!buf) {
+      res.status(400).json({ error: 'Please choose the settlement Excel/CSV file (max 20 MB).', code: 'bad_file' });
+      return;
+    }
+    const sheets = await tabularSheetsFromFile(buf, String(file_name || 'settlement.csv'));
+    const rows = pickBestSheet(sheets, (r) => {
+      const det = detectSettlementMapping(r);
+      return (det.confident ? 1000 : 0) + Object.keys(det.mapping).length * 10 + r.length;
+    });
+    const det = detectSettlementMapping(rows);
+    const headers = det.headers;
+    const sampleRows = rows.slice(det.headerIndex + 1, det.headerIndex + 7);
+    const signature = headerSignature(headers);
+    const sourceKey = bankKeyOf(String(marketplace || 'marketplace'));
+
+    let chosen: SettlementMapping | null = null;
+    let mappingSource = 'none';
+    if (userMapping && Object.keys(userMapping).length > 0) {
+      chosen = userMapping;
+      mappingSource = 'user';
+      if (save_mapping) saveImportMapping(companyId, 'ecommerce', sourceKey, signature, headers, chosen);
+    } else {
+      const saved = getSavedImportMapping(companyId, 'ecommerce', sourceKey, signature);
+      if (saved) {
+        chosen = saved as SettlementMapping;
+        mappingSource = 'saved';
+      } else if (det.confident) {
+        chosen = det.mapping;
+        mappingSource = 'auto';
+      }
+    }
+    if (!chosen) {
+      res.json({
+        needs_mapping: true,
+        mapping_source: mappingSource,
+        headers,
+        sample_rows: sampleRows,
+        mapping: det.mapping,
+        missing: det.missing,
+        rows: [],
+        warnings: ['This settlement format is new. Please confirm which column is which — it will be remembered for this marketplace.'],
+      });
+      return;
+    }
+    const settlementRows = rowsToSettlement(rows, det.headerIndex, chosen, {
+      companyStateCode: company.state_code,
+      defaultGstRate: default_gst_rate,
+      amountsIncludeTax: amounts_include_tax !== false,
+    });
+    for (const r of settlementRows) {
+      const dup = db
+        .prepare("SELECT id FROM invoices WHERE company_id = ? AND invoice_no = ? AND doc_type = 'sale'")
+        .get(companyId, r.order_id);
+      if (dup) {
+        r.duplicate = `Order ${r.order_id} already in books`;
+        r.selected = false;
+      }
+    }
+    res.json({
+      needs_mapping: false,
+      mapping_source: mappingSource,
+      headers,
+      sample_rows: sampleRows,
+      mapping: chosen,
+      rows: settlementRows,
+      summary: {
+        row_count: settlementRows.length,
+        duplicate_count: settlementRows.filter((r) => r.duplicate).length,
+        total_sales: Math.round(settlementRows.reduce((s, r) => s + r.total, 0) * 100) / 100,
+        total_fees: Math.round(settlementRows.reduce((s, r) => s + r.fees, 0) * 100) / 100,
+        total_tcs: Math.round(settlementRows.reduce((s, r) => s + r.tcs, 0) * 100) / 100,
+        total_tds: Math.round(settlementRows.reduce((s, r) => s + r.tds, 0) * 100) / 100,
+      },
+      warnings: settlementRows.length === 0 ? ['No orders could be read from this sheet. Please check the column mapping.'] : [],
+    });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message || 'Settlement import failed', code: 'parse_failed' });
+  }
+});
+
+app.post('/api/ecommerce/post', (req, res) => {
+  const { company_id, marketplace, rows } = req.body as { company_id: number; marketplace?: string; rows: SettlementRow[] };
+  const companyId = Number(company_id);
+  const company = db.prepare('SELECT * FROM companies WHERE id = ?').get(companyId) as unknown as Company | undefined;
+  if (!company || !Array.isArray(rows)) {
+    res.status(400).json({ error: 'company_id and reviewed rows are required', code: 'bad_request' });
+    return;
+  }
+  const marketName = String(marketplace || 'Marketplace').trim() || 'Marketplace';
+  const partyName = `${marketName} (Marketplace)`;
+  let party = db
+    .prepare('SELECT * FROM parties WHERE company_id = ? AND LOWER(name) = LOWER(?)')
+    .get(companyId, partyName) as unknown as Party | undefined;
+  if (!party) {
+    const pRes = db
+      .prepare('INSERT INTO parties (company_id, name, type, gstin, gst_treatment, state_code, state_name) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(companyId, partyName, 'customer', '', 'unregistered', company.state_code, company.state_name);
+    party = db.prepare('SELECT * FROM parties WHERE id = ?').get(Number(pRes.lastInsertRowid)) as unknown as Party;
+  }
+
+  let posted = 0;
+  let feeExpenses = 0;
+  const skipped: string[] = [];
+  for (const r of rows) {
+    if (!r.selected) continue;
+    if (!r.order_id || !r.date) {
+      skipped.push(`${r.order_id || '(no order id)'} — order id/date missing`);
+      continue;
+    }
+    if (company.books_locked_until && r.date <= company.books_locked_until) {
+      skipped.push(`${r.order_id} — books are locked until ${company.books_locked_until}`);
+      continue;
+    }
+    const dup = db
+      .prepare("SELECT id FROM invoices WHERE company_id = ? AND invoice_no = ? AND doc_type = 'sale'")
+      .get(companyId, r.order_id);
+    if (dup) {
+      skipped.push(`${r.order_id} — already in books`);
+      continue;
+    }
+    const calc = computeInvoiceTax(
+      company.state_code,
+      r.place_of_supply || company.state_code,
+      getCompanyRegistrationType(company),
+      'sale',
+      [
+        {
+          item_name: r.item_name,
+          hsn_sac: r.hsn_sac,
+          qty: r.qty,
+          rate: r.qty > 0 ? Math.round((r.taxable / r.qty) * 100) / 100 : r.taxable,
+          discount_pct: 0,
+          gst_rate: r.gst_rate,
+          cess_rate: 0,
+        },
+      ],
+      { cessEnabled: company.cess_enabled !== 0 && company.cess_enabled !== false },
+    );
+    const noteBits = [`${marketName} settlement order ${r.order_id}`];
+    if (r.tcs) noteBits.push(`TCS deducted ₹${r.tcs}`);
+    if (r.tds) noteBits.push(`TDS deducted ₹${r.tds}`);
+    if (r.buyer_gstin) noteBits.push(`Buyer GSTIN ${r.buyer_gstin}`);
+    const invRes = db
+      .prepare(
+        `INSERT INTO invoices (company_id, invoice_no, doc_type, invoice_date, party_id, place_of_supply, is_interstate, subtotal, cgst_total, sgst_total, igst_total, cess_total, round_off, grand_total, status, notes)
+         VALUES (?, ?, 'sale', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'posted', ?)`,
+      )
+      .run(
+        companyId,
+        r.order_id,
+        r.date,
+        party.id,
+        r.place_of_supply || company.state_code,
+        calc.is_interstate ? 1 : 0,
+        calc.subtotal,
+        calc.cgst_total,
+        calc.sgst_total,
+        calc.igst_total,
+        calc.cess_total,
+        calc.round_off,
+        calc.grand_total,
+        noteBits.join('; '),
+      );
+    const l = calc.lines[0];
+    db.prepare(
+      `INSERT INTO invoice_items (invoice_id, item_id, item_name, hsn_sac, qty, rate, discount_pct, taxable_value, gst_rate, cgst, sgst, igst, cess, line_total)
+       VALUES (?, NULL, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(Number(invRes.lastInsertRowid), l.item_name, l.hsn_sac, l.qty, l.rate, l.taxable_value, l.gst_rate, l.cgst, l.sgst, l.igst, l.cess, l.line_total);
+    posted++;
+    if (r.fees > 0) {
+      db.prepare(
+        'INSERT INTO expenses (company_id, expense_date, category, vendor_name, amount, gst_amount, payment_mode, notes) VALUES (?, ?, ?, ?, ?, 0, ?, ?)',
+      ).run(companyId, r.date, 'Marketplace Fees', marketName, r.fees, 'bank', `Fees for order ${r.order_id}`);
+      feeExpenses++;
+    }
+  }
+  logAudit(companyId, 'ECOMMERCE_IMPORT', 'invoice', null, `${marketName} settlement: posted ${posted} sale(s), ${feeExpenses} fee expense(s), skipped ${skipped.length}`);
+  res.json({ posted, fee_expenses: feeExpenses, skipped });
+});
+
+// --- Phase 4: CA practice tools ---
+function checklistWithStatus(company: Company, period: string) {
+  const saved = db
+    .prepare('SELECT doc_key, label, status, note FROM doc_checklists WHERE company_id = ? AND period = ?')
+    .all(company.id, period) as Array<{ doc_key: string; label: string; status: string; note: string }>;
+  const byKey = new Map(saved.map((r) => [r.doc_key, r]));
+  return defaultChecklist(company).map((def) => {
+    const row = byKey.get(def.doc_key);
+    return {
+      doc_key: def.doc_key,
+      label: row?.label || def.label,
+      status: row?.status || 'pending',
+      note: row?.note || '',
+    };
+  });
+}
+
+app.get('/api/ca/dashboard', (req, res) => {
+  const period = String(req.query.period || new Date().toISOString().slice(0, 7));
+  const today = String(req.query.today || new Date().toISOString().slice(0, 10));
+  const companies = db.prepare('SELECT * FROM companies ORDER BY id ASC').all() as unknown as Company[];
+  const rows = companies.map((c) => {
+    const comp = db
+      .prepare('SELECT * FROM client_compliance WHERE company_id = ? AND period = ?')
+      .get(c.id, period) as Record<string, unknown> | undefined;
+    const invs = db
+      .prepare("SELECT * FROM invoices WHERE company_id = ? AND invoice_date LIKE ? AND status != 'cancelled' AND status != 'draft'")
+      .all(c.id, `${period}%`) as unknown as Invoice[];
+    const salesTax = invs.filter((i) => i.doc_type === 'sale').reduce((s, i) => s + i.cgst_total + i.sgst_total + i.igst_total + i.cess_total, 0);
+    const purTax = invs.filter((i) => i.doc_type === 'purchase').reduce((s, i) => s + i.cgst_total + i.sgst_total + i.igst_total + i.cess_total, 0);
+    const checklist = checklistWithStatus(c, period);
+    const docsPending = checklist.filter((d) => d.status === 'pending').map((d) => d.label);
+    const notices = db
+      .prepare("SELECT COUNT(*) AS open_count, SUM(CASE WHEN due_date != '' AND due_date < ? THEN 1 ELSE 0 END) AS overdue_count FROM notices WHERE company_id = ? AND status IN ('open', 'hearing')")
+      .get(today, c.id) as { open_count: number; overdue_count: number | null };
+    const dues = dueDatesForCompany(c, today, 2);
+    const overdueDues = dues.filter((d) => d.status === 'overdue');
+    const nextDue = dues.find((d) => d.days_left >= 0) || null;
+    const pendingWork: string[] = [];
+    if (docsPending.length) pendingWork.push(`${docsPending.length} document(s) pending`);
+    if ((comp?.gstr1_status || 'pending') !== 'filed' && getCompanyRegistrationType(c) !== 'unregistered') pendingWork.push('GSTR-1 not filed');
+    if ((comp?.gstr3b_status || 'pending') !== 'filed' && getCompanyRegistrationType(c) !== 'unregistered') pendingWork.push('GSTR-3B not filed');
+    if ((comp?.recon2b_status || 'pending') !== 'filed' && getCompanyRegistrationType(c) === 'regular') pendingWork.push('2B recon pending');
+    if (notices.open_count > 0) pendingWork.push(`${notices.open_count} open notice(s)`);
+    if (overdueDues.length) pendingWork.push(`${overdueDues.length} due date(s) overdue`);
+    return {
+      company_id: c.id,
+      company_name: c.name,
+      gstin: c.gstin,
+      registration_type: getCompanyRegistrationType(c),
+      gst_filing_frequency: (c as Company & { gst_filing_frequency?: string }).gst_filing_frequency || 'monthly',
+      period,
+      voucher_count: invs.length,
+      net_gst_payable: Math.max(0, Math.round((salesTax - purTax) * 100) / 100),
+      gstr1_status: (comp?.gstr1_status as string) || 'pending',
+      gstr3b_status: (comp?.gstr3b_status as string) || 'pending',
+      recon2b_status: (comp?.recon2b_status as string) || 'pending',
+      docs_pending: docsPending,
+      open_notices: notices.open_count,
+      overdue_notices: notices.overdue_count || 0,
+      next_due: nextDue,
+      overdue_dues: overdueDues,
+      pending_work: pendingWork,
+    };
+  });
+  res.json({ period, today, rows });
+});
+
+app.get('/api/ca/due-dates', (req, res) => {
+  const companyId = Number(req.query.companyId);
+  const today = String(req.query.today || new Date().toISOString().slice(0, 10));
+  const months = Math.min(12, Math.max(1, Number(req.query.months || 3)));
+  const company = db.prepare('SELECT * FROM companies WHERE id = ?').get(companyId) as unknown as Company | undefined;
+  if (!company) {
+    res.status(404).json({ error: 'Company not found' });
+    return;
+  }
+  res.json({
+    company_id: companyId,
+    today,
+    settings: {
+      registration_type: getCompanyRegistrationType(company),
+      gst_filing_frequency: (company as Company & { gst_filing_frequency?: string }).gst_filing_frequency || 'monthly',
+      tds_enabled: Boolean(company.tds_enabled),
+      advance_tax_applicable: (company as Company & { advance_tax_applicable?: number }).advance_tax_applicable !== 0,
+    },
+    due_dates: dueDatesForCompany(company, today, months),
+    note: 'Standard statutory due dates. Government extensions are not tracked here — confirm on the GST/Income Tax portal before filing.',
+  });
+});
+
+app.put('/api/ca/company-settings', (req, res) => {
+  const { company_id, gst_filing_frequency, tds_enabled, advance_tax_applicable } = req.body as {
+    company_id: number;
+    gst_filing_frequency?: string;
+    tds_enabled?: boolean;
+    advance_tax_applicable?: boolean;
+  };
+  const companyId = Number(company_id);
+  const company = db.prepare('SELECT id FROM companies WHERE id = ?').get(companyId);
+  if (!company) {
+    res.status(404).json({ error: 'Company not found' });
+    return;
+  }
+  if (gst_filing_frequency !== undefined) {
+    const freq = gst_filing_frequency === 'quarterly' ? 'quarterly' : 'monthly';
+    db.prepare('UPDATE companies SET gst_filing_frequency = ? WHERE id = ?').run(freq, companyId);
+  }
+  if (tds_enabled !== undefined) {
+    db.prepare('UPDATE companies SET tds_enabled = ? WHERE id = ?').run(tds_enabled ? 1 : 0, companyId);
+  }
+  if (advance_tax_applicable !== undefined) {
+    db.prepare('UPDATE companies SET advance_tax_applicable = ? WHERE id = ?').run(advance_tax_applicable ? 1 : 0, companyId);
+  }
+  logAudit(companyId, 'CA_SETTINGS', 'company', companyId, 'Updated due-date settings (filing frequency / TDS / advance tax)');
+  res.json({ ok: true });
+});
+
+app.get('/api/ca/checklist', (req, res) => {
+  const companyId = Number(req.query.companyId);
+  const period = String(req.query.period || new Date().toISOString().slice(0, 7));
+  const company = db.prepare('SELECT * FROM companies WHERE id = ?').get(companyId) as unknown as Company | undefined;
+  if (!company) {
+    res.status(404).json({ error: 'Company not found' });
+    return;
+  }
+  res.json({ company_id: companyId, period, period_label: periodLabel(period), items: checklistWithStatus(company, period) });
+});
+
+app.put('/api/ca/checklist', (req, res) => {
+  const { company_id, period, items } = req.body as {
+    company_id: number;
+    period: string;
+    items: Array<{ doc_key: string; label?: string; status: string; note?: string }>;
+  };
+  const companyId = Number(company_id);
+  const company = db.prepare('SELECT * FROM companies WHERE id = ?').get(companyId) as unknown as Company | undefined;
+  if (!company || !period || !Array.isArray(items)) {
+    res.status(400).json({ error: 'company_id, period and items are required' });
+    return;
+  }
+  const upsert = db.prepare(
+    `INSERT INTO doc_checklists (company_id, period, doc_key, label, status, note, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
+     ON CONFLICT(company_id, period, doc_key)
+     DO UPDATE SET label = excluded.label, status = excluded.status, note = excluded.note, updated_at = datetime('now')`,
+  );
+  for (const item of items) {
+    const status = ['received', 'pending', 'na'].includes(item.status) ? item.status : 'pending';
+    upsert.run(companyId, period, item.doc_key, item.label || '', status, item.note || '');
+  }
+  // Keep the older portfolio doc flags in sync.
+  const current = checklistWithStatus(company, period);
+  const flag = (key: string) => (current.find((d) => d.doc_key === key)?.status === 'received' ? 1 : 0);
+  db.prepare(
+    `INSERT INTO client_compliance (company_id, period, docs_sales, docs_purchase, docs_bank, docs_gstr2b, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
+     ON CONFLICT(company_id, period) DO UPDATE SET
+       docs_sales = excluded.docs_sales, docs_purchase = excluded.docs_purchase,
+       docs_bank = excluded.docs_bank, docs_gstr2b = excluded.docs_gstr2b, updated_at = datetime('now')`,
+  ).run(companyId, period, flag('sales'), flag('purchase'), flag('bank'), flag('gstr2b'));
+  logAudit(companyId, 'DOC_CHECKLIST', 'client_compliance', companyId, `Updated document checklist for ${period}`);
+  res.json({ company_id: companyId, period, items: current });
+});
+
+app.get('/api/ca/doc-request-template', (req, res) => {
+  const companyId = Number(req.query.companyId);
+  const period = String(req.query.period || new Date().toISOString().slice(0, 7));
+  const today = String(req.query.today || new Date().toISOString().slice(0, 10));
+  const company = db.prepare('SELECT * FROM companies WHERE id = ?').get(companyId) as unknown as Company | undefined;
+  if (!company) {
+    res.status(404).json({ error: 'Company not found' });
+    return;
+  }
+  const pending = checklistWithStatus(company, period)
+    .filter((d) => d.status === 'pending')
+    .map((d) => d.label);
+  const nextDue = dueDatesForCompany(company, today, 2).find((d) => d.days_left >= 0) || null;
+  res.json({
+    company_id: companyId,
+    period,
+    pending,
+    text: whatsappDocRequestTemplate({
+      companyName: company.name,
+      period,
+      pendingLabels: pending,
+      nextDue: nextDue ? { label: nextDue.label, due_date: nextDue.due_date } : null,
+    }),
+    note: 'Text only — copy and send it yourself on WhatsApp. Nothing is sent automatically.',
+  });
+});
+
+app.get('/api/ca/gstr-validation', (req, res) => {
+  const companyId = Number(req.query.companyId);
+  const period = String(req.query.period || new Date().toISOString().slice(0, 7));
+  const today = String(req.query.today || new Date().toISOString().slice(0, 10));
+  const company = db.prepare('SELECT * FROM companies WHERE id = ?').get(companyId) as unknown as Company | undefined;
+  if (!company) {
+    res.status(404).json({ error: 'Company not found' });
+    return;
+  }
+  const invoices = db
+    .prepare("SELECT * FROM invoices WHERE company_id = ? AND invoice_date LIKE ? AND status != 'cancelled'")
+    .all(companyId, `${period}%`) as unknown as Array<Invoice & { party?: Party; items: InvoiceItem[] }>;
+  const getParty = db.prepare('SELECT * FROM parties WHERE id = ?');
+  const getLines = db.prepare('SELECT * FROM invoice_items WHERE invoice_id = ?');
+  for (const inv of invoices) {
+    inv.party = getParty.get(inv.party_id) as unknown as Party;
+    inv.items = getLines.all(inv.id) as unknown as InvoiceItem[];
+  }
+  res.json({ company_id: companyId, period, ...validateGstr(company, invoices, period, today) });
+});
+
+// Notice tracker (per company)
+app.get('/api/ca/notices', (req, res) => {
+  const companyId = Number(req.query.companyId);
+  const today = String(req.query.today || new Date().toISOString().slice(0, 10));
+  const rows = db
+    .prepare('SELECT * FROM notices WHERE company_id = ? ORDER BY CASE WHEN due_date = \'\' THEN 1 ELSE 0 END, due_date ASC, id DESC')
+    .all(companyId) as Array<Record<string, unknown>>;
+  res.json(
+    rows.map((r) => ({
+      ...r,
+      overdue: Boolean(r.due_date) && String(r.due_date) < today && ['open', 'hearing'].includes(String(r.status)),
+    })),
+  );
+});
+
+app.post('/api/ca/notices', (req, res) => {
+  const b = req.body as Record<string, unknown>;
+  const companyId = Number(b.company_id);
+  if (!companyId || !db.prepare('SELECT id FROM companies WHERE id = ?').get(companyId)) {
+    res.status(400).json({ error: 'company_id is required' });
+    return;
+  }
+  const r = db
+    .prepare(
+      `INSERT INTO notices (company_id, notice_type, reference_no, section, period, issue_date, due_date, amount, status, notes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      companyId,
+      String(b.notice_type || 'GST'),
+      String(b.reference_no || ''),
+      String(b.section || ''),
+      String(b.period || ''),
+      String(b.issue_date || ''),
+      String(b.due_date || ''),
+      Number(b.amount || 0),
+      ['open', 'replied', 'hearing', 'closed'].includes(String(b.status)) ? String(b.status) : 'open',
+      String(b.notes || ''),
+    );
+  const id = Number(r.lastInsertRowid);
+  logAudit(companyId, 'NOTICE_ADD', 'notice', id, `Notice ${b.reference_no || id} added, due ${b.due_date || '—'}`);
+  res.status(201).json(db.prepare('SELECT * FROM notices WHERE id = ?').get(id));
+});
+
+app.put('/api/ca/notices/:id', (req, res) => {
+  const id = Number(req.params.id);
+  const b = req.body as Record<string, unknown>;
+  const existing = db.prepare('SELECT * FROM notices WHERE id = ? AND company_id = ?').get(id, Number(b.company_id)) as
+    | Record<string, unknown>
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Notice not found for this company' });
+    return;
+  }
+  db.prepare(
+    `UPDATE notices SET notice_type = ?, reference_no = ?, section = ?, period = ?, issue_date = ?, due_date = ?,
+     amount = ?, status = ?, notes = ?, updated_at = datetime('now') WHERE id = ?`,
+  ).run(
+    String(b.notice_type ?? existing.notice_type),
+    String(b.reference_no ?? existing.reference_no),
+    String(b.section ?? existing.section),
+    String(b.period ?? existing.period),
+    String(b.issue_date ?? existing.issue_date),
+    String(b.due_date ?? existing.due_date),
+    Number(b.amount ?? existing.amount),
+    ['open', 'replied', 'hearing', 'closed'].includes(String(b.status)) ? String(b.status) : String(existing.status),
+    String(b.notes ?? existing.notes),
+    id,
+  );
+  res.json(db.prepare('SELECT * FROM notices WHERE id = ?').get(id));
+});
+
+app.delete('/api/ca/notices/:id', (req, res) => {
+  const id = Number(req.params.id);
+  const companyId = Number(req.query.companyId);
+  const existing = db.prepare('SELECT id FROM notices WHERE id = ? AND company_id = ?').get(id, companyId);
+  if (!existing) {
+    res.status(404).json({ error: 'Notice not found for this company' });
+    return;
+  }
+  db.prepare('DELETE FROM notices WHERE id = ?').run(id);
+  res.json({ ok: true });
+});
+
+// --- Phase 5: smart checks (26AS/AIS, cash warnings, bounces, month-end) ---
+app.post('/api/smart-checks/tds-parse', async (req, res) => {
+  try {
+    const { company_id, file_name, data_base64, mapping: userMapping, save_mapping } = req.body as {
+      company_id: number;
+      file_name?: string;
+      data_base64?: string;
+      mapping?: TdsMapping;
+      save_mapping?: boolean;
+    };
+    const companyId = Number(company_id);
+    if (!db.prepare('SELECT id FROM companies WHERE id = ?').get(companyId)) {
+      res.status(404).json({ error: 'Company not found', code: 'company_not_found' });
+      return;
+    }
+    const buf = decodeUpload(data_base64);
+    if (!buf) {
+      res.status(400).json({ error: 'Please choose the 26AS/AIS Excel or CSV file (max 20 MB).', code: 'bad_file' });
+      return;
+    }
+    const sheets = await tabularSheetsFromFile(buf, String(file_name || '26as.csv'));
+    const rows = pickBestSheet(sheets, (r) => {
+      const det = detectTdsMapping(r);
+      return (det.confident ? 1000 : 0) + Object.keys(det.mapping).length * 10 + r.length;
+    });
+    const det = detectTdsMapping(rows);
+    const headers = det.headers;
+    const sampleRows = rows.slice(det.headerIndex + 1, det.headerIndex + 7);
+    const signature = headerSignature(headers);
+    let chosen: TdsMapping | null = null;
+    let mappingSource = 'none';
+    if (userMapping && Object.keys(userMapping).length > 0) {
+      chosen = userMapping;
+      mappingSource = 'user';
+      if (save_mapping) saveImportMapping(companyId, 'tds_26as', '26as', signature, headers, chosen);
+    } else {
+      const saved = getSavedImportMapping(companyId, 'tds_26as', '26as', signature);
+      if (saved) {
+        chosen = saved as TdsMapping;
+        mappingSource = 'saved';
+      } else if (det.confident) {
+        chosen = det.mapping;
+        mappingSource = 'auto';
+      }
+    }
+    if (!chosen) {
+      res.json({
+        needs_mapping: true,
+        mapping_source: mappingSource,
+        headers,
+        sample_rows: sampleRows,
+        mapping: det.mapping,
+        missing: det.missing,
+        credits: [],
+        warnings: ['This 26AS/AIS format is new. Please confirm which column is which — it will be remembered.'],
+      });
+      return;
+    }
+    const credits = rowsToTdsCredits(rows, det.headerIndex, chosen);
+    const savedKeys = new Set(
+      (db.prepare('SELECT dedupe_key FROM tds_credits WHERE company_id = ?').all(companyId) as Array<{ dedupe_key: string }>).map(
+        (r) => r.dedupe_key,
+      ),
+    );
+    for (const c of credits) {
+      if (savedKeys.has(tdsDedupeKey(c))) {
+        c.duplicate = 'Already saved from an earlier 26AS/AIS import';
+        c.selected = false;
+      }
+    }
+    res.json({
+      needs_mapping: false,
+      mapping_source: mappingSource,
+      headers,
+      sample_rows: sampleRows,
+      mapping: chosen,
+      credits,
+      summary: {
+        credit_count: credits.length,
+        total_tds: Math.round(credits.reduce((s, c) => s + c.tds_amount, 0) * 100) / 100,
+        duplicate_count: credits.filter((c) => c.duplicate).length,
+      },
+      warnings: credits.length === 0 ? ['No TDS credits could be read. Please check the column mapping.'] : [],
+    });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message || '26AS/AIS import failed', code: 'parse_failed' });
+  }
+});
+
+app.post('/api/smart-checks/tds-post', (req, res) => {
+  const { company_id, fy, source, credits } = req.body as {
+    company_id: number;
+    fy?: string;
+    source?: string;
+    credits: TdsCredit[];
+  };
+  const companyId = Number(company_id);
+  if (!db.prepare('SELECT id FROM companies WHERE id = ?').get(companyId) || !Array.isArray(credits)) {
+    res.status(400).json({ error: 'company_id and reviewed credits are required', code: 'bad_request' });
+    return;
+  }
+  let saved = 0;
+  let skipped = 0;
+  const insert = db.prepare(
+    `INSERT OR IGNORE INTO tds_credits (company_id, fy, deductor_name, deductor_tan, section, credit_date, amount_paid, tds_amount, source, dedupe_key)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  for (const c of credits) {
+    if (!c.selected) continue;
+    const r = insert.run(
+      companyId,
+      String(fy || ''),
+      c.deductor_name,
+      c.deductor_tan,
+      c.section,
+      c.credit_date,
+      c.amount_paid,
+      c.tds_amount,
+      source === 'ais' ? 'ais' : '26as',
+      tdsDedupeKey(c),
+    );
+    if (Number(r.changes) > 0) saved++;
+    else skipped++;
+  }
+  logAudit(companyId, 'TDS_IMPORT', 'tds_credit', null, `Saved ${saved} TDS credit(s) from ${source || '26as'} (${skipped} duplicate(s) skipped)`);
+  res.json({ saved, skipped });
+});
+
+app.get('/api/smart-checks/tds-match', (req, res) => {
+  const companyId = Number(req.query.companyId);
+  const fy = String(req.query.fy || '');
+  if (!db.prepare('SELECT id FROM companies WHERE id = ?').get(companyId)) {
+    res.status(404).json({ error: 'Company not found' });
+    return;
+  }
+  const creditRows = db
+    .prepare(`SELECT * FROM tds_credits WHERE company_id = ? ${fy ? 'AND fy = ?' : ''} ORDER BY credit_date ASC, id ASC`)
+    .all(companyId, ...[fy].filter(Boolean)) as Array<Record<string, unknown>>;
+  const credits = creditRows.map((r) => ({
+    id: Number(r.id),
+    row_no: Number(r.id),
+    deductor_name: String(r.deductor_name),
+    deductor_tan: String(r.deductor_tan),
+    section: String(r.section),
+    credit_date: String(r.credit_date),
+    amount_paid: Number(r.amount_paid),
+    tds_amount: Number(r.tds_amount),
+    warnings: [] as string[],
+    duplicate: null,
+    selected: true,
+  }));
+  const sales = db
+    .prepare(
+      `SELECT i.invoice_no, i.invoice_date, i.subtotal, i.grand_total, p.name AS party_name
+       FROM invoices i JOIN parties p ON p.id = i.party_id
+       WHERE i.company_id = ? AND i.doc_type = 'sale' AND i.status != 'cancelled' AND i.status != 'draft'`,
+    )
+    .all(companyId) as Array<{ invoice_no: string; invoice_date: string; subtotal: number; grand_total: number; party_name: string }>;
+  const incomes = db
+    .prepare('SELECT income_date, category, amount FROM other_incomes WHERE company_id = ?')
+    .all(companyId) as Array<{ income_date: string; category: string; amount: number }>;
+  const books = [
+    ...sales.map((s) => ({ ref: s.invoice_no, date: s.invoice_date, party_name: s.party_name, taxable: s.subtotal, total: s.grand_total })),
+    ...incomes.map((i) => ({ ref: `Income: ${i.category}`, date: i.income_date, party_name: i.category, taxable: i.amount, total: i.amount })),
+  ];
+  res.json({ company_id: companyId, fy, ...matchTdsCredits(credits, books) });
+});
+
+function bankRowsForCompany(companyId: number): BankRowLite[] {
+  const sessions = db
+    .prepare('SELECT payload_json FROM bank_import_sessions WHERE company_id = ?')
+    .all(companyId) as Array<{ payload_json: string }>;
+  const rows: BankRowLite[] = [];
+  for (const s of sessions) {
+    try {
+      const payload = JSON.parse(s.payload_json) as {
+        rows?: Array<{ date: string; narration: string; debit: number; credit: number; cheque_no?: string }>;
+      };
+      for (const r of payload.rows ?? []) {
+        rows.push({ date: r.date, narration: r.narration, debit: r.debit, credit: r.credit, cheque_no: r.cheque_no });
+      }
+    } catch {
+      // ignore unreadable session payload
+    }
+  }
+  return rows;
+}
+
+app.get('/api/smart-checks', (req, res) => {
+  const companyId = Number(req.query.companyId);
+  const period = String(req.query.period || new Date().toISOString().slice(0, 7));
+  const today = String(req.query.today || new Date().toISOString().slice(0, 10));
+  const company = db.prepare('SELECT * FROM companies WHERE id = ?').get(companyId) as unknown as Company | undefined;
+  if (!company) {
+    res.status(404).json({ error: 'Company not found' });
+    return;
+  }
+  const payments = db
+    .prepare(
+      `SELECT pay.payment_no, pay.payment_type, pay.payment_date, pay.mode, pay.amount, p.name AS party_name
+       FROM payments pay JOIN parties p ON p.id = pay.party_id WHERE pay.company_id = ?`,
+    )
+    .all(companyId) as Array<{ payment_no: string; payment_type: string; payment_date: string; mode: string; amount: number; party_name: string }>;
+  const expenses = db
+    .prepare('SELECT expense_date, category, vendor_name, amount, payment_mode FROM expenses WHERE company_id = ?')
+    .all(companyId) as Array<{ expense_date: string; category: string; vendor_name: string; amount: number; payment_mode: string }>;
+  const bankRows = bankRowsForCompany(companyId);
+  const cash = cashWarnings(payments, expenses);
+  const bounces = chequeBounces(bankRows);
+  const withdrawals = cashWithdrawalWarnings(bankRows);
+
+  const periodStart = `${period}-01`;
+  const periodEnd = `${period}-31`;
+  const bankSession = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt FROM bank_import_sessions
+       WHERE company_id = ? AND period_from != '' AND period_from <= ? AND period_to >= ?`,
+    )
+    .get(companyId, periodEnd, periodStart) as { cnt: number };
+  const comp = db
+    .prepare('SELECT recon2b_status FROM client_compliance WHERE company_id = ? AND period = ?')
+    .get(companyId, period) as { recon2b_status: string } | undefined;
+  const negativeStock = db
+    .prepare('SELECT name, stock_qty FROM items WHERE company_id = ? AND stock_qty < 0 ORDER BY stock_qty ASC')
+    .all(companyId) as Array<{ name: string; stock_qty: number }>;
+  const drafts = db
+    .prepare("SELECT COUNT(*) AS cnt FROM invoices WHERE company_id = ? AND status = 'draft' AND invoice_date LIKE ?")
+    .get(companyId, `${period}%`) as { cnt: number };
+  const receivables = db
+    .prepare(
+      `SELECT p.name AS party_name,
+              COALESCE((SELECT SUM(grand_total) FROM invoices i WHERE i.party_id = p.id AND i.doc_type = 'sale' AND i.status NOT IN ('cancelled','draft')), 0)
+              - COALESCE((SELECT SUM(amount) FROM payments pay WHERE pay.party_id = p.id AND pay.payment_type = 'in'), 0)
+              + p.opening_balance AS balance
+       FROM parties p WHERE p.company_id = ? ORDER BY balance DESC LIMIT 10`,
+    )
+    .all(companyId) as Array<{ party_name: string; balance: number }>;
+  const overdueNotices = db
+    .prepare("SELECT COUNT(*) AS cnt FROM notices WHERE company_id = ? AND status IN ('open','hearing') AND due_date != '' AND due_date < ?")
+    .get(companyId, today) as { cnt: number };
+
+  const monthEnd = monthEndChecklist({
+    period,
+    bankStatementImported: bankSession.cnt > 0,
+    recon2bStatus: comp?.recon2b_status || 'pending',
+    docsPending: checklistWithStatus(company, period)
+      .filter((d) => d.status === 'pending')
+      .map((d) => d.label),
+    negativeStock,
+    draftInvoices: drafts.cnt,
+    topReceivables: receivables.filter((r) => r.balance > 0.5),
+    overdueNotices: overdueNotices.cnt,
+    cashWarningCount: cash.length + withdrawals.length,
+    chequeBounceCount: bounces.length,
+  });
+
+  res.json({
+    company_id: companyId,
+    period,
+    cash_warnings: cash,
+    cheque_bounces: bounces,
+    withdrawal_warnings: withdrawals,
+    month_end: monthEnd,
+    note: 'Warnings are flags for review, not legal advice. Confirm with your CA before acting.',
+  });
 });
 
 // Smart GST & Tax Assistant
@@ -2886,7 +5103,14 @@ app.post('/api/recurring/:id/generate', (req, res) => {
       cess_rate: 0,
     },
   ];
-  const calc = computeInvoiceTax(company.state_code, party.state_code || company.state_code, company.tax_regime, 'sale', lineInputs);
+  const stockErr = negativeStockError(company, lineInputs);
+  if (stockErr) {
+    res.status(400).json({ error: stockErr });
+    return;
+  }
+  const calc = computeInvoiceTax(company.state_code, party.state_code || company.state_code, getCompanyRegistrationType(company), 'sale', lineInputs, {
+    cessEnabled: company.cess_enabled !== 0 && company.cess_enabled !== false,
+  });
   const invNo = `REC-${recId}-${Date.now().toString().slice(-5)}`;
   const invRes = db
     .prepare(
@@ -2937,6 +5161,12 @@ app.post('/api/invoices/:id/cancel', (req, res) => {
   const inv = db.prepare('SELECT * FROM invoices WHERE id = ?').get(id) as unknown as Invoice | undefined;
   if (!inv || inv.status === 'cancelled') {
     res.status(400).json({ error: 'Invoice not found or already cancelled' });
+    return;
+  }
+  if (inv.irn) {
+    res.status(409).json({
+      error: 'Invoice is locked after IRN is saved and cannot be cancelled. Cancel the IRN on the IRP portal within 24 hours, or issue a Credit Note instead.',
+    });
     return;
   }
   const lockErr = assertBooksUnlocked(inv.company_id, inv.invoice_date);

@@ -378,6 +378,123 @@ db.exec(`
     updated_at TEXT NOT NULL DEFAULT (datetime('now')),
     PRIMARY KEY (company_id, supplier_gstin)
   );
+
+  -- Bank statement import: remembered column mapping per bank/format, so a
+  -- bank whose format was mapped once goes straight to review next time.
+  CREATE TABLE IF NOT EXISTS bank_import_mappings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    bank_key TEXT NOT NULL,
+    bank_name TEXT NOT NULL DEFAULT '',
+    header_signature TEXT NOT NULL,
+    headers_json TEXT NOT NULL DEFAULT '[]',
+    mapping_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(company_id, bank_key, header_signature)
+  );
+
+  -- One row per statement import (review -> posted). payload_json holds the
+  -- reviewed rows; the PDF password is never stored anywhere.
+  CREATE TABLE IF NOT EXISTS bank_import_sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    bank_account_id INTEGER REFERENCES bank_accounts(id),
+    bank_name TEXT NOT NULL DEFAULT '',
+    file_name TEXT NOT NULL DEFAULT '',
+    file_hash TEXT NOT NULL DEFAULT '',
+    source_type TEXT NOT NULL DEFAULT 'csv',
+    period_from TEXT NOT NULL DEFAULT '',
+    period_to TEXT NOT NULL DEFAULT '',
+    opening_balance REAL,
+    closing_balance REAL,
+    total_debit REAL NOT NULL DEFAULT 0,
+    total_credit REAL NOT NULL DEFAULT 0,
+    row_count INTEGER NOT NULL DEFAULT 0,
+    posted_count INTEGER NOT NULL DEFAULT 0,
+    skipped_count INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'review',
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    posted_at TEXT
+  );
+
+  -- Remembered column mapping for register/settlement/TDS sheet imports
+  -- (Phase 2/3/5), per company + import kind + source, so a format mapped
+  -- once goes straight to review next time.
+  CREATE TABLE IF NOT EXISTS import_column_mappings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    source_key TEXT NOT NULL DEFAULT '',
+    header_signature TEXT NOT NULL,
+    headers_json TEXT NOT NULL DEFAULT '[]',
+    mapping_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(company_id, kind, source_key, header_signature)
+  );
+
+  -- Phase 4: document checklist per client/period.
+  CREATE TABLE IF NOT EXISTS doc_checklists (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    period TEXT NOT NULL,
+    doc_key TEXT NOT NULL,
+    label TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    note TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(company_id, period, doc_key)
+  );
+
+  -- Phase 4: GST/IT notice tracker per client.
+  CREATE TABLE IF NOT EXISTS notices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    notice_type TEXT NOT NULL DEFAULT 'GST',
+    reference_no TEXT NOT NULL DEFAULT '',
+    section TEXT NOT NULL DEFAULT '',
+    period TEXT NOT NULL DEFAULT '',
+    issue_date TEXT NOT NULL DEFAULT '',
+    due_date TEXT NOT NULL DEFAULT '',
+    amount REAL NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'open',
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  -- Phase 5: TDS credits imported from 26AS/AIS sheets, per company.
+  CREATE TABLE IF NOT EXISTS tds_credits (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    fy TEXT NOT NULL DEFAULT '',
+    deductor_name TEXT NOT NULL DEFAULT '',
+    deductor_tan TEXT NOT NULL DEFAULT '',
+    section TEXT NOT NULL DEFAULT '',
+    credit_date TEXT NOT NULL DEFAULT '',
+    amount_paid REAL NOT NULL DEFAULT 0,
+    tds_amount REAL NOT NULL DEFAULT 0,
+    source TEXT NOT NULL DEFAULT '26as',
+    dedupe_key TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(company_id, dedupe_key)
+  );
+
+  -- Learned "this party/narration -> that ledger" choices, per company.
+  CREATE TABLE IF NOT EXISTS bank_learned_ledgers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    pattern_key TEXT NOT NULL,
+    party_name TEXT NOT NULL DEFAULT '',
+    ledger_label TEXT NOT NULL,
+    target_type TEXT NOT NULL DEFAULT 'expense',
+    party_id INTEGER REFERENCES parties(id),
+    times_used INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(company_id, pattern_key)
+  );
 `);
 
 const compCols = db.prepare('PRAGMA table_info(companies)').all() as Array<{ name: string }>;
@@ -400,6 +517,8 @@ ensureCompCol('reverse_charge_enabled', 'INTEGER NOT NULL DEFAULT 0');
 ensureCompCol('cess_enabled', 'INTEGER NOT NULL DEFAULT 0');
 ensureCompCol('stop_negative_stock', 'INTEGER NOT NULL DEFAULT 1');
 ensureCompCol('audit_logging_enabled', 'INTEGER NOT NULL DEFAULT 1');
+ensureCompCol('gst_filing_frequency', "TEXT NOT NULL DEFAULT 'monthly'");
+ensureCompCol('advance_tax_applicable', 'INTEGER NOT NULL DEFAULT 1');
 
 // Keep registration_type synced with legacy tax_regime for existing rows
 db.exec("UPDATE companies SET registration_type = 'composition' WHERE tax_regime = 'composition' AND registration_type = 'regular'");

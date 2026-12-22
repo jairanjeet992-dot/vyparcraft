@@ -90,6 +90,10 @@ export function EInvoiceModal({
 
   const handleSaveManualIrn = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!/^[0-9a-fA-F]{64}$/.test(irn.trim())) {
+      setError('IRN must be the 64-character hash from the IRP portal. Please paste the full IRN.');
+      return;
+    }
     setBusy(true);
     setError('');
     setSuccess('');

@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Download, Landmark, Plus, Upload } from 'lucide-react';
+import { Download, Landmark, Plus } from 'lucide-react';
 import { api, csvCell, formatINR } from '../api';
-import type { BankAccount, BankStatementEntry, CashAdjustment, ChequeRecord, Company, Expense, LoanAccount, Payment } from '../types';
+import type { BankAccount, CashAdjustment, ChequeRecord, Company, Expense, LoanAccount, Payment } from '../types';
+import { BankImportView } from './BankImportView';
 
 interface BankingViewProps {
   company: Company;
@@ -31,8 +32,6 @@ export function BankingView({ company, banks, cheques, loans, cashInHand, initia
   const [adjType, setAdjType] = useState<'add' | 'reduce'>('add');
   const [adjAmt, setAdjAmt] = useState('');
   const [adjNotes, setAdjNotes] = useState('');
-  const [parsedBankRows, setParsedBankRows] = useState<BankStatementEntry[]>([]);
-  const [bankUploadMsg, setBankUploadMsg] = useState('');
 
   const loadBankingExtras = useCallback(async () => {
     const [pays, exps, adjs] = await Promise.all([
@@ -243,138 +242,64 @@ export function BankingView({ company, banks, cheques, loans, cashInHand, initia
           return { ...r, balance: running };
         });
         return (
-          <div className="space-y-4">
-            <div className="bg-white rounded-xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <label className="text-xs font-semibold text-slate-600">Bank Account:</label>
-                <select
-                  value={activeBank?.id ?? ''}
-                  onChange={(e) => setSelectedBankId(Number(e.target.value))}
-                  className="border border-slate-300 rounded-lg px-3 py-1.5 text-xs"
-                >
-                  {banks.map((b) => (
-                    <option key={b.id} value={b.id}>{b.account_name} ({b.bank_name})</option>
-                  ))}
-                  {banks.length === 0 && <option value="">Default Bank Ledger</option>}
-                </select>
-              </div>
-              <div className="flex flex-wrap items-center gap-3 text-xs">
-                <span>Opening: <strong>{formatINR(activeBank?.opening_balance ?? 0)}</strong></span>
-                <span>Closing: <strong className="text-blue-700">{formatINR(running)}</strong></span>
-                <label className="cursor-pointer inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-900 text-white hover:bg-slate-800 font-semibold">
-                  <Upload className="w-3.5 h-3.5" /> Import Bank PDF / CSV
-                  <input
-                    type="file"
-                    accept=".pdf,.csv,.txt"
-                    className="hidden"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (!f) return;
-                      const reader = new FileReader();
-                      if (f.name.toLowerCase().endsWith('.pdf') || f.type === 'application/pdf') {
-                        reader.onload = async () => {
-                          const res = await api.parseBankPdf(String(reader.result || ''), f.name, company.id);
-                          setParsedBankRows(res.entries);
-                          setBankUploadMsg(`Parsed ${res.entries.length} entries from ${f.name}`);
-                        };
-                        reader.readAsDataURL(f);
-                      } else {
-                        reader.onload = async () => {
-                          const res = await api.parseBankStatement(String(reader.result || ''), company.id);
-                          setParsedBankRows(res.entries);
-                          setBankUploadMsg(`Parsed ${res.entries.length} entries from ${f.name}`);
-                        };
-                        reader.readAsText(f);
-                      }
-                    }}
-                  />
-                </label>
-                {parsedBankRows.length > 0 && (
+          <div className="space-y-6">
+            <BankImportView company={company} banks={banks} onRefresh={async () => { await loadBankingExtras(); await onRefresh(); }} />
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h3 className="font-bold text-slate-900">Bank Ledger (books me)</h3>
+                <div className="flex items-center gap-3 text-xs">
+                  <label className="font-semibold text-slate-600">Bank Account:</label>
+                  <select
+                    value={activeBank?.id ?? ''}
+                    onChange={(e) => setSelectedBankId(Number(e.target.value))}
+                    className="border border-slate-300 rounded-lg px-3 py-1.5 text-xs"
+                  >
+                    {banks.map((b) => (
+                      <option key={b.id} value={b.id}>{b.account_name} ({b.bank_name})</option>
+                    ))}
+                    {banks.length === 0 && <option value="">Default Bank Ledger</option>}
+                  </select>
+                  <span>Opening: <strong>{formatINR(activeBank?.opening_balance ?? 0)}</strong></span>
+                  <span>Closing: <strong className="text-blue-700">{formatINR(running)}</strong></span>
                   <button
                     type="button"
-                    onClick={async () => {
-                      const res = await api.pushBankStatement(company.id, activeBank?.id ?? null, parsedBankRows);
-                      setBankUploadMsg(`Pushed ${res.pushed} vouchers to books`);
-                      setParsedBankRows([]);
-                      await loadBankingExtras();
-                      await onRefresh();
+                    onClick={() => {
+                      const hdr = ['Date', 'Ref', 'Particulars', 'Deposit', 'Withdrawal', 'Balance'];
+                      const csv = '\uFEFF' + [hdr.join(','), ...withBal.map((r) => [csvCell(r.date), csvCell(r.ref), csvCell(r.desc), r.deposit, r.withdrawal, r.balance].join(','))].join('\n');
+                      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = 'vyparcraft-bank-statement.csv';
+                      a.click();
+                      URL.revokeObjectURL(url);
                     }}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold cursor-pointer"
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 font-semibold"
                   >
-                    Push {parsedBankRows.length} Vouchers
+                    <Download className="w-3.5 h-3.5" /> Export CSV
                   </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    const hdr = ['Date', 'Ref', 'Particulars', 'Deposit', 'Withdrawal', 'Balance'];
-                    const csv = '\uFEFF' + [hdr.join(','), ...withBal.map((r) => [csvCell(r.date), csvCell(r.ref), csvCell(r.desc), r.deposit, r.withdrawal, r.balance].join(','))].join('\n');
-                    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-                    const url = URL.createObjectURL(blob);
-                    const a = document.createElement('a');
-                    a.href = url;
-                    a.download = 'vyparcraft-bank-statement.csv';
-                    a.click();
-                    URL.revokeObjectURL(url);
-                  }}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 font-semibold"
-                >
-                  <Download className="w-3.5 h-3.5" /> Export CSV
-                </button>
-              </div>
-            </div>
-            {bankUploadMsg && (
-              <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl px-4 py-2 text-xs font-medium flex items-center justify-between">
-                <span>{bankUploadMsg}</span>
-                {parsedBankRows.length > 0 && (
-                  <button type="button" onClick={() => setParsedBankRows([])} className="text-emerald-700 underline cursor-pointer">
-                    Clear Preview
-                  </button>
-                )}
-              </div>
-            )}
-            {parsedBankRows.length > 0 && (
-              <div className="bg-white rounded-xl border border-blue-200 overflow-hidden">
-                <div className="px-4 py-2 bg-blue-50 text-xs font-semibold text-blue-800">
-                  Imported Bank PDF/CSV Preview ({parsedBankRows.length} entries) — review &amp; click &ldquo;Push {parsedBankRows.length} Vouchers&rdquo;
                 </div>
-                <table className="w-full text-xs text-left">
-                  <thead className="bg-slate-50 text-slate-500 uppercase border-b">
-                    <tr><th className="px-4 py-2">Date</th><th className="px-4 py-2">Description</th><th className="px-4 py-2">Category</th><th className="px-4 py-2 text-right">Debit</th><th className="px-4 py-2 text-right">Credit</th></tr>
+              </div>
+              <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+                <table className="w-full text-sm text-left">
+                  <thead className="bg-slate-50 text-xs text-slate-500 uppercase border-b">
+                    <tr><th className="px-4 py-3">Date</th><th className="px-4 py-3">Ref</th><th className="px-4 py-3">Particulars</th><th className="px-4 py-3 text-right">Deposit</th><th className="px-4 py-3 text-right">Withdrawal</th><th className="px-4 py-3 text-right">Balance</th></tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {parsedBankRows.map((ent) => (
-                      <tr key={ent.row_no}>
-                        <td className="px-4 py-2">{ent.date}</td>
-                        <td className="px-4 py-2 font-medium">{ent.description}</td>
-                        <td className="px-4 py-2">{ent.suggested_category}</td>
-                        <td className="px-4 py-2 text-right text-rose-700">{ent.debit ? formatINR(ent.debit) : '—'}</td>
-                        <td className="px-4 py-2 text-right text-emerald-700">{ent.credit ? formatINR(ent.credit) : '—'}</td>
+                    {withBal.map((r, i) => (
+                      <tr key={i}>
+                        <td className="px-4 py-2.5 text-slate-500">{r.date}</td>
+                        <td className="px-4 py-2.5 font-mono text-xs">{r.ref}</td>
+                        <td className="px-4 py-2.5">{r.desc}</td>
+                        <td className="px-4 py-2.5 text-right text-emerald-700">{r.deposit ? formatINR(r.deposit) : '—'}</td>
+                        <td className="px-4 py-2.5 text-right text-rose-700">{r.withdrawal ? formatINR(r.withdrawal) : '—'}</td>
+                        <td className="px-4 py-2.5 text-right font-semibold">{formatINR(r.balance)}</td>
                       </tr>
                     ))}
+                    {withBal.length === 0 && <tr><td colSpan={6} className="px-4 py-6 text-center text-slate-400">No bank transactions recorded yet.</td></tr>}
                   </tbody>
                 </table>
               </div>
-            )}
-            <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
-              <table className="w-full text-sm text-left">
-                <thead className="bg-slate-50 text-xs text-slate-500 uppercase border-b">
-                  <tr><th className="px-4 py-3">Date</th><th className="px-4 py-3">Ref</th><th className="px-4 py-3">Particulars</th><th className="px-4 py-3 text-right">Deposit</th><th className="px-4 py-3 text-right">Withdrawal</th><th className="px-4 py-3 text-right">Balance</th></tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {withBal.map((r, i) => (
-                    <tr key={i}>
-                      <td className="px-4 py-2.5 text-slate-500">{r.date}</td>
-                      <td className="px-4 py-2.5 font-mono text-xs">{r.ref}</td>
-                      <td className="px-4 py-2.5">{r.desc}</td>
-                      <td className="px-4 py-2.5 text-right text-emerald-700">{r.deposit ? formatINR(r.deposit) : '—'}</td>
-                      <td className="px-4 py-2.5 text-right text-rose-700">{r.withdrawal ? formatINR(r.withdrawal) : '—'}</td>
-                      <td className="px-4 py-2.5 text-right font-semibold">{formatINR(r.balance)}</td>
-                    </tr>
-                  ))}
-                  {withBal.length === 0 && <tr><td colSpan={6} className="px-4 py-6 text-center text-slate-400">No bank transactions recorded yet.</td></tr>}
-                </tbody>
-              </table>
             </div>
           </div>
         );

@@ -210,16 +210,18 @@ export function InvoicePreviewModal({ company, invoice, initialFormat, onClose }
               <div className="flex justify-between"><span>Taxable</span><span>{formatINR(invoice.subtotal)}</span></div>
               <div className="flex justify-between"><span>GST</span><span>{formatINR(invoice.cgst_total + invoice.sgst_total + invoice.igst_total)}</span></div>
               {(meta.tcs_amount || 0) > 0 && (
-                <div className="flex justify-between"><span>TCS (note)</span><span>{formatINR(meta.tcs_amount || 0)}</span></div>
+                <div className="flex justify-between"><span>TCS (memo, not added)</span><span>{formatINR(meta.tcs_amount || 0)}</span></div>
               )}
               <div className="flex justify-between font-bold text-sm border-t border-dashed pt-1">
-                <span>TOTAL</span><span>{formatINR(invoice.grand_total + (meta.tcs_amount || 0))}</span>
+                <span>TOTAL</span><span>{formatINR(invoice.grand_total)}</span>
               </div>
             </div>
             {(printCfg.showUpiQr || invoice.signed_qr || invoice.irn) && (
               <div className="pt-2 flex flex-col items-center">
                 <QrMatrixSvg value={invoice.signed_qr || invoice.irn || `upi://pay?am=${invoice.grand_total}&tn=${invoice.invoice_no}`} size={76} />
-                <span className="text-[9px] text-slate-500 mt-1">{invoice.signed_qr || invoice.irn ? 'E-Invoice QR' : 'Scan to Pay (UPI)'}</span>
+                <span className="text-[9px] text-slate-500 mt-1">
+                  {invoice.signed_qr ? 'Signed E-Invoice QR' : invoice.irn ? 'IRN QR (signed QR not saved)' : 'Scan to Pay (UPI)'}
+                </span>
               </div>
             )}
           </div>
@@ -313,7 +315,9 @@ export function InvoicePreviewModal({ company, invoice, initialFormat, onClose }
                 {(invoice.signed_qr || invoice.irn) && (
                   <div className="pt-2 flex flex-col items-start">
                     <QrMatrixSvg value={invoice.signed_qr || invoice.irn || ''} size={76} />
-                    <span className="text-[9px] text-slate-500 mt-0.5">Signed E-Invoice QR</span>
+                    <span className="text-[9px] text-slate-500 mt-0.5">
+                      {invoice.signed_qr ? 'Signed E-Invoice QR' : 'IRN QR (signed QR not saved)'}
+                    </span>
                   </div>
                 )}
               </div>
@@ -371,8 +375,10 @@ export function InvoicePreviewModal({ company, invoice, initialFormat, onClose }
               <div className="flex items-end gap-4">
                 {printCfg.showUpiQr && (
                   <div className="flex flex-col items-center">
-                    <QrMatrixSvg value={invoice.irn || `${company.gstin}|${invoice.invoice_no}|${invoice.grand_total}`} size={84} />
-                    <span className="text-[10px] text-slate-500 mt-1">{invoice.irn ? 'E-Invoice IRN QR' : 'Invoice QR'}</span>
+                    <QrMatrixSvg value={invoice.signed_qr || invoice.irn || `${company.gstin}|${invoice.invoice_no}|${invoice.grand_total}`} size={84} />
+                    <span className="text-[10px] text-slate-500 mt-1">
+                      {invoice.signed_qr ? 'Signed E-Invoice QR' : invoice.irn ? 'IRN QR (signed QR not saved)' : 'Invoice QR'}
+                    </span>
                   </div>
                 )}
                 {printCfg.feedbackQrUrl && (
@@ -412,7 +418,7 @@ export function InvoicePreviewModal({ company, invoice, initialFormat, onClose }
                 )}
                 {(meta.tcs_amount ?? 0) > 0 && (
                   <div className="flex justify-between text-slate-700">
-                    <span>TCS ({meta.tcs_rate}%)</span>
+                    <span>TCS ({meta.tcs_rate}% Memo, not added)</span>
                     <span>{formatINR(meta.tcs_amount ?? 0)}</span>
                   </div>
                 )}
@@ -424,7 +430,7 @@ export function InvoicePreviewModal({ company, invoice, initialFormat, onClose }
                 )}
                 <div className="flex justify-between font-bold text-base border-t pt-1">
                   <span>Grand Total</span>
-                  <span>{formatINR(invoice.grand_total + (meta.tcs_amount ?? 0))}</span>
+                  <span>{formatINR(invoice.grand_total)}</span>
                 </div>
               </div>
             </div>
