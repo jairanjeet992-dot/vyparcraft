@@ -6,6 +6,73 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 This project does not use semantic-version releases yet; entries are grouped by
 branch/work batch with their date.
 
+## [Unreleased] — `feat/taxone-parity` — 2026-12-22
+
+TaxOne-parity batch: TallyPrime direct push, bill photo OCR on all platforms,
+and WhatsApp document collection. Verified 2026-12-22 with `npm test`
+(177/177 passing, including 61 new tests for the three modules),
+`npm run typecheck` (clean) and `npm run build` (succeeds; one chunk-size
+warning for the main JS bundle). API routes were also smoke-tested against a
+mock Tally server and a generated bill photo (OCR read the bill; a misread
+GSTIN was rejected with a warning instead of being accepted).
+
+### Added
+
+- **TallyPrime direct push** (`server/tallyPush.ts`): Push masters, vouchers
+  or both straight into a running TallyPrime over its HTTP XML interface
+  (default `http://localhost:9000`, localhost/private-LAN hosts only) —
+  no XML file download/import round-trip. API: `POST /api/tally/test`
+  (connection + open Tally companies) and `POST /api/tally/push`
+  (`masters|vouchers|combined`, optional voucher date range, company-scoped
+  data, sent counts + Tally created/altered/error counts and line errors).
+  Honest states: `tally_off` (Tally band / unreachable), `http_error`,
+  `tally_error`, `invalid_url`, `nothing_to_push`. UI: Accountant Tools →
+  Tally tab (URL remembered in localStorage, Test Connection, Tally company
+  dropdown, Push Masters/Vouchers/Both, counts + errors, clear Hindi/English
+  guidance when Tally is off). XML export/import is unchanged and shares the
+  same data loader.
+- **Bill photo OCR** (`server/billOcr.ts`, `tesseract.js` dependency): Photo
+  bills now read on every platform — Windows built-in OCR first on Windows,
+  tesseract.js elsewhere/as fallback (first use downloads English OCR data
+  once, then cached offline; `VYPARCRAFT_OCR_ENGINE=off` disables,
+  `VYPARCRAFT_OCR_LANG_PATH` for a local language-data folder). API:
+  `POST /api/bill-ocr` (company-checked, 10 MB limit) returns editable review
+  fields (party, GSTIN, invoice no/date, taxable, CGST/SGST/IGST/cess, GST
+  rate, grand total, items, warnings, confidence); unreadable fields stay
+  null — no invented invoice numbers, dates or rates. States: `ok` /
+  `unreadable` / `needs_ocr`. `GET /api/bill-import/ocr-status` now reports
+  the real cross-platform capability. UI: Accountant Tools → Bill Import →
+  Bill Photo OCR (preview, editable review fields, warnings, raw text).
+  Nothing is posted to books from the OCR screen.
+- **WhatsApp document collection** (`server/docCollection.ts` +
+  `doc_collection_items` table): Per-client (company = client) document
+  checklist per period — pending / received (with received date) /
+  not-applicable — with a due date (defaults to the period's GSTR-3B/CMP-08
+  due date) and WhatsApp number (company record phone, overridable per
+  checklist). API: `GET`/`POST /api/doc-collection`,
+  `POST /api/doc-collection/status`, and
+  `GET /api/doc-collection/reminders/today` (reminders due today on the
+  7/3/1/0-day schedule plus overdue, and a per-client summary). Statuses stay
+  in sync with the Phase 4 checklist/dashboard both ways. UI: Accountant
+  Tools → Client Work (status toggles, number/due-date settings, today's
+  reminders, WhatsApp button for every client with a ready Hinglish
+  message). One-click manual only: the `wa.me` link opens WhatsApp with the
+  message ready and a human presses Send — auto-send would need the
+  official WhatsApp Business Platform / Cloud API (Meta Business account,
+  registered number, approved templates, per-message pricing), which is
+  not connected; the UI says so plainly.
+- **Docs**: README feature/limitation/test sections updated for the above
+  (177 tests); this changelog entry.
+
+### Known limitations (this batch)
+
+- Tally push needs TallyPrime open with its HTTP server enabled and the
+  target company open, reachable from the VyparCraft server machine; a
+  partial/error push should be checked in Tally before re-pushing.
+- Photo OCR quality depends on the photo; handwritten bills read poorly.
+  Review every field — the OCR screen never posts to books by itself.
+- WhatsApp reminders are never auto-sent (see above).
+
 ## [Unreleased] — `feat/accountant-automation` — 2026-12-22
 
 Accountant/CA automation batch: settings audit fixes, multi-format bank

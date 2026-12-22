@@ -1,9 +1,13 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, CheckCircle2, FileSpreadsheet, QrCode, ScanLine, Upload } from 'lucide-react';
+import { AlertTriangle, Camera, CheckCircle2, FileSpreadsheet, MessageCircle, QrCode, ScanLine, Upload } from 'lucide-react';
 import { api, formatINR } from '../api';
 import type {
   BillDocumentResult,
+  BillOcrResult,
   ChecklistItem,
+  DocCollectionRemindersResult,
+  DocCollectionResult,
+  DocCollectionStatus,
   ClientDashboardRow,
   Company,
   DueDateEvent,
@@ -17,6 +21,8 @@ import type {
   TdsCredit,
   TdsMatchResult,
   TallyImportParseResult,
+  TallyPushResult,
+  TallyTestResult,
 } from '../types';
 
 // Accountant automation Phase 2-5 screens. Plain English labels, and every
@@ -121,6 +127,44 @@ function BillImportTab({ company, onRefresh }: { company: Company; onRefresh: ()
   const [ocrNote, setOcrNote] = useState('');
   const [qrText, setQrText] = useState('');
   const [qrResult, setQrResult] = useState<EinvoiceQrResult | null>(null);
+
+  // Bill photo OCR (review-only; editable fields, nothing auto-posted)
+  const [photoFile, setPhotoFile] = useState<File | null>(null);
+  const [photoPreview, setPhotoPreview] = useState('');
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const [photoError, setPhotoError] = useState('');
+  const [ocrResult, setOcrResult] = useState<BillOcrResult | null>(null);
+  const [ocrReview, setOcrReview] = useState<Record<string, string>>({});
+
+  const runPhotoOcr = async () => {
+    if (!photoFile) return;
+    setPhotoBusy(true);
+    setPhotoError('');
+    try {
+      const base64 = await fileToBase64(photoFile);
+      const res = await api.ocrBillPhoto(company.id, photoFile.name, base64);
+      setOcrResult(res);
+      const f = res.fields;
+      setOcrReview({
+        party_name: f?.party_name || '',
+        party_gstin: f?.party_gstin || '',
+        invoice_no: f?.invoice_no || '',
+        invoice_date: f?.invoice_date || '',
+        taxable_value: f?.taxable_value != null ? String(f.taxable_value) : '',
+        cgst: f?.cgst != null ? String(f.cgst) : '',
+        sgst: f?.sgst != null ? String(f.sgst) : '',
+        igst: f?.igst != null ? String(f.igst) : '',
+        cess: f?.cess != null ? String(f.cess) : '',
+        gst_rate: f?.gst_rate != null ? String(f.gst_rate) : '',
+        grand_total: f?.grand_total != null ? String(f.grand_total) : '',
+      });
+    } catch (e) {
+      setPhotoError((e as Error).message);
+      setOcrResult(null);
+    } finally {
+      setPhotoBusy(false);
+    }
+  };
 
   useEffect(() => {
     api
@@ -315,12 +359,12 @@ function BillImportTab({ company, onRefresh }: { company: Company; onRefresh: ()
 
       <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
         <h3 className="font-semibold text-slate-900 flex items-center gap-2">
-          <ScanLine className="w-5 h-5 text-rose-600" /> Single Bill PDF / Photo
+          <ScanLine className="w-5 h-5 text-rose-600" /> Single Bill PDF (text-based)
         </h3>
         <p className="text-sm text-slate-500">
-          Text-based PDF bills are read directly. {ocrNote}
+          Text-based PDF bills are read directly. Bill ki photo ke liye neeche wala Photo OCR use karo. {ocrNote}
         </p>
-        <input type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.bmp,.txt" className="text-sm" onChange={(e) => void onDocFile(e.target.files?.[0])} />
+        <input type="file" accept=".pdf,.txt" className="text-sm" onChange={(e) => void onDocFile(e.target.files?.[0])} />
         {docResult && (
           <div className={`rounded-lg border p-4 text-sm space-y-2 ${docResult.status === 'needs_ocr' ? 'border-amber-300 bg-amber-50' : 'border-emerald-300 bg-emerald-50'}`}>
             <p className="flex items-center gap-2 font-medium">
@@ -339,6 +383,148 @@ function BillImportTab({ company, onRefresh }: { company: Company; onRefresh: ()
                 <span>Total: {formatINR(docResult.bill.grand_total)}</span>
                 <span>Confidence: {docResult.bill.confidence}%</span>
               </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
+        <h3 className="font-semibold text-slate-900 flex items-center gap-2">
+          <Camera className="w-5 h-5 text-rose-600" /> Bill Photo OCR (photo se bill padho)
+        </h3>
+        <p className="text-sm text-slate-500">
+          Bill ki saaf photo upload karo (PNG/JPG/WebP, max 10 MB). Jo fields photo se padhe jayenge wahi dikhenge — jo nahi
+          padha gaya wo khaali rahega, kuch guess nahi hoga. Review karke fields theek kar sakte ho; ye screen books me kuch
+          post nahi karti — final entry review ke baad khud karni hai. Pehli baar OCR data download hone me thoda samay lag
+          sakta hai.
+        </p>
+        <div className="flex flex-wrap items-end gap-3">
+          <label className="text-sm">
+            <span className="block text-slate-500 mb-1">Bill photo</span>
+            <input
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/bmp,image/gif,image/tiff"
+              className="text-sm"
+              onChange={(e) => {
+                const f = e.target.files?.[0] || null;
+                setPhotoFile(f);
+                setOcrResult(null);
+                setPhotoError('');
+                if (photoPreview) URL.revokeObjectURL(photoPreview);
+                setPhotoPreview(f ? URL.createObjectURL(f) : '');
+              }}
+            />
+          </label>
+          <button
+            disabled={!photoFile || photoBusy}
+            onClick={() => void runPhotoOcr()}
+            className="bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white px-4 py-2 rounded-lg text-sm font-semibold flex items-center gap-2"
+          >
+            <ScanLine className="w-4 h-4" /> {photoBusy ? 'Photo padh raha hai…' : 'Photo se bill padho (OCR)'}
+          </button>
+        </div>
+        {photoPreview && <img src={photoPreview} alt="Bill photo preview" className="max-h-64 rounded-lg border border-slate-200" />}
+        {photoError && <p className="text-sm text-rose-600">{photoError}</p>}
+        {ocrResult && (
+          <div
+            className={`rounded-lg border p-4 text-sm space-y-3 ${
+              ocrResult.status === 'ok' ? 'border-emerald-300 bg-emerald-50' : 'border-amber-300 bg-amber-50'
+            }`}
+          >
+            <p className="flex items-center gap-2 font-medium">
+              {ocrResult.status === 'ok' ? <CheckCircle2 className="w-4 h-4" /> : <AlertTriangle className="w-4 h-4" />}
+              {ocrResult.status === 'ok'
+                ? `Bill padha gaya (${ocrResult.engine}) — har field check karke theek karo`
+                : ocrResult.status === 'unreadable'
+                  ? 'Photo saaf nahi padhi gayi (unreadable) — kuch guess nahi kiya gaya'
+                  : 'Photo OCR is computer par nahi chal paya (needs_ocr) — koi data nahi banaya gaya'}
+            </p>
+            {ocrResult.message && <p>{ocrResult.message}</p>}
+            {ocrResult.fields && (
+              <>
+                <p className="text-xs text-slate-600">
+                  Fields mile: confidence {ocrResult.fields.confidence}%
+                  {ocrResult.ocr_confidence != null ? ` · OCR confidence ${ocrResult.ocr_confidence}%` : ''} · khaali field matlab
+                  photo se nahi padha gaya.
+                </p>
+                <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
+                  {(
+                    [
+                      ['party_name', 'Party name', 'text'],
+                      ['party_gstin', 'Party GSTIN', 'text'],
+                      ['invoice_no', 'Invoice / Bill No', 'text'],
+                      ['invoice_date', 'Invoice date', 'date'],
+                      ['taxable_value', 'Taxable value (₹)', 'number'],
+                      ['cgst', 'CGST (₹)', 'number'],
+                      ['sgst', 'SGST (₹)', 'number'],
+                      ['igst', 'IGST (₹)', 'number'],
+                      ['cess', 'Cess (₹)', 'number'],
+                      ['gst_rate', 'GST rate %', 'number'],
+                      ['grand_total', 'Grand total (₹)', 'number'],
+                    ] as const
+                  ).map(([key, label, type]) => (
+                    <label key={key} className="text-xs">
+                      <span className="block text-slate-500 mb-1">{label}</span>
+                      <input
+                        type={type}
+                        className="w-full border border-slate-300 rounded-md px-2 py-1.5 bg-white text-sm"
+                        value={ocrReview[key] || ''}
+                        placeholder="Nahi padha gaya"
+                        onChange={(e) => setOcrReview((prev) => ({ ...prev, [key]: e.target.value }))}
+                      />
+                    </label>
+                  ))}
+                  <div className="text-xs">
+                    <span className="block text-slate-500 mb-1">Total tax (photo se)</span>
+                    <div className="px-2 py-1.5 text-sm font-medium">
+                      {ocrResult.fields.total_tax != null ? formatINR(ocrResult.fields.total_tax) : '—'}
+                    </div>
+                  </div>
+                </div>
+                {ocrResult.fields.items.length > 0 && (
+                  <div className="overflow-x-auto border border-slate-200 rounded-lg bg-white">
+                    <table className="w-full text-sm">
+                      <thead className="bg-slate-50 text-left">
+                        <tr>
+                          <th className="px-3 py-2">Item (photo se)</th>
+                          <th className="px-3 py-2">HSN</th>
+                          <th className="px-3 py-2 text-right">Qty</th>
+                          <th className="px-3 py-2 text-right">Rate</th>
+                          <th className="px-3 py-2 text-right">GST %</th>
+                          <th className="px-3 py-2 text-right">Amount</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {ocrResult.fields.items.map((it, i) => (
+                          <tr key={i}>
+                            <td className="px-3 py-2">{it.item_name}</td>
+                            <td className="px-3 py-2">{it.hsn_sac || '—'}</td>
+                            <td className="px-3 py-2 text-right">{it.qty}</td>
+                            <td className="px-3 py-2 text-right">{formatINR(it.rate)}</td>
+                            <td className="px-3 py-2 text-right">{it.gst_rate}</td>
+                            <td className="px-3 py-2 text-right">{formatINR(it.amount)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+                {ocrResult.fields.warnings.length > 0 && (
+                  <ul className="list-disc pl-5 text-amber-800 space-y-0.5">
+                    {ocrResult.fields.warnings.map((w, i) => (
+                      <li key={i}>{w}</li>
+                    ))}
+                  </ul>
+                )}
+              </>
+            )}
+            {ocrResult.raw_text && (
+              <details>
+                <summary className="cursor-pointer text-xs text-slate-600">Photo se padha gaya pura text dekho</summary>
+                <pre className="mt-2 whitespace-pre-wrap text-xs bg-white border border-slate-200 rounded-lg p-3 max-h-64 overflow-auto">
+                  {ocrResult.raw_text}
+                </pre>
+              </details>
             )}
           </div>
         )}
@@ -433,6 +619,63 @@ function TallyTab({ company, onRefresh }: { company: Company; onRefresh: () => P
   const [needsMapping, setNeedsMapping] = useState(false);
   const [rows, setRows] = useState<SettlementRow[]>([]);
 
+  // TallyPrime direct push (HTTP XML on localhost:9000 by default)
+  const [tallyUrl, setTallyUrl] = useState(() => localStorage.getItem('vyparcraft_tally_url') || 'http://localhost:9000');
+  const [tallyTest, setTallyTest] = useState<TallyTestResult | null>(null);
+  const [tallyCompany, setTallyCompany] = useState(company.name);
+  const [pushFrom, setPushFrom] = useState('');
+  const [pushTo, setPushTo] = useState('');
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushResult, setPushResult] = useState<TallyPushResult | null>(null);
+  const [pushError, setPushError] = useState('');
+
+  const saveTallyUrl = (value: string) => {
+    setTallyUrl(value);
+    localStorage.setItem('vyparcraft_tally_url', value);
+  };
+
+  const testTally = async () => {
+    setPushBusy(true);
+    setPushError('');
+    setPushResult(null);
+    try {
+      const res = await api.testTallyConnection(tallyUrl);
+      setTallyTest(res);
+      if (res.companies.length > 0 && !res.companies.includes(tallyCompany)) {
+        setTallyCompany(res.companies[0]);
+      }
+    } catch (e) {
+      setPushError((e as Error).message);
+      setTallyTest(null);
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const pushToTally = async (kind: 'masters' | 'vouchers' | 'combined') => {
+    setPushBusy(true);
+    setPushError('');
+    try {
+      const res = await api.pushToTally({
+        company_id: company.id,
+        url: tallyUrl,
+        tally_company: tallyCompany,
+        kind,
+        from: pushFrom || undefined,
+        to: pushTo || undefined,
+      });
+      setPushResult(res);
+    } catch (e) {
+      setPushError((e as Error).message);
+      setPushResult(null);
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const tallyOffHint =
+    'Tally band hai ya connect nahi ho raha. TallyPrime kholo, company open rakho, phir Gateway of Tally → F1 Help → Settings → Connectivity me "TallyPrime acts as Server" on karke port 9000 rakho. (Tally is not reachable — open TallyPrime, keep the company open, and enable its HTTP server on port 9000.)';
+
   const onTallyFile = async (f: File | undefined) => {
     if (!f) return;
     setBusy(true);
@@ -522,7 +765,148 @@ function TallyTab({ company, onRefresh }: { company: Company; onRefresh: () => P
 
   return (
     <div className="space-y-6">
-      <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
+            <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
+        <h3 className="font-semibold text-slate-900">TallyPrime Direct Push (bina file ke, seedha Tally me)</h3>
+        <p className="text-sm text-slate-500">
+          TallyPrime khula ho aur uska HTTP server on ho (default <span className="font-mono">http://localhost:9000</span>) to
+          masters/vouchers seedha Tally me bhej sakte ho. Tally usi computer par hona chahiye jahan VyparCraft server chal raha
+          hai (ya same local network par). Pehle Test Connection karo, phir Push.
+        </p>
+        <div className="flex flex-wrap items-end gap-3">
+          <label className="text-sm">
+            <span className="block text-slate-500 mb-1">Tally URL</span>
+            <input
+              className="border border-slate-300 rounded-md px-2 py-2 w-64 font-mono text-sm"
+              value={tallyUrl}
+              onChange={(e) => saveTallyUrl(e.target.value)}
+              placeholder="http://localhost:9000"
+            />
+          </label>
+          <button
+            disabled={pushBusy || !tallyUrl.trim()}
+            onClick={() => void testTally()}
+            className="bg-slate-800 hover:bg-slate-900 disabled:opacity-50 text-white px-4 py-2 rounded-lg text-sm font-semibold"
+          >
+            {pushBusy ? 'Check ho raha hai…' : 'Test Connection'}
+          </button>
+          <label className="text-sm">
+            <span className="block text-slate-500 mb-1">Tally company (jo Tally me khuli hai)</span>
+            {tallyTest && tallyTest.companies.length > 0 ? (
+              <select
+                className="border border-slate-300 rounded-md px-2 py-2 bg-white"
+                value={tallyCompany}
+                onChange={(e) => setTallyCompany(e.target.value)}
+              >
+                {tallyTest.companies.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                className="border border-slate-300 rounded-md px-2 py-2 w-64"
+                value={tallyCompany}
+                onChange={(e) => setTallyCompany(e.target.value)}
+                placeholder="Tally me khuli company ka naam"
+              />
+            )}
+          </label>
+          <label className="text-sm">
+            <span className="block text-slate-500 mb-1">Vouchers from</span>
+            <input type="date" className="border border-slate-300 rounded-md px-2 py-2" value={pushFrom} onChange={(e) => setPushFrom(e.target.value)} />
+          </label>
+          <label className="text-sm">
+            <span className="block text-slate-500 mb-1">Vouchers to</span>
+            <input type="date" className="border border-slate-300 rounded-md px-2 py-2" value={pushTo} onChange={(e) => setPushTo(e.target.value)} />
+          </label>
+        </div>
+        {tallyTest && (
+          <div
+            className={`rounded-lg border p-3 text-sm space-y-1 ${
+              tallyTest.ok ? 'border-emerald-300 bg-emerald-50' : 'border-amber-300 bg-amber-50'
+            }`}
+          >
+            <p className="font-medium flex items-center gap-2">
+              {tallyTest.ok ? <CheckCircle2 className="w-4 h-4" /> : <AlertTriangle className="w-4 h-4" />}
+              {tallyTest.ok
+                ? `Tally connect ho gaya (${tallyTest.url})`
+                : tallyTest.status === 'tally_off'
+                  ? 'Tally se connect nahi hua'
+                  : `Connection problem (${tallyTest.status})`}
+            </p>
+            <p>{tallyTest.message}</p>
+            {tallyTest.status === 'tally_off' && <p>{tallyOffHint}</p>}
+            {tallyTest.companies.length > 0 && <p>Khuli companies: {tallyTest.companies.join(', ')}</p>}
+            {tallyTest.line_errors.map((err, i) => (
+              <p key={i} className="text-rose-700">
+                {err}
+              </p>
+            ))}
+          </div>
+        )}
+        <div className="flex flex-wrap gap-3">
+          <button
+            disabled={pushBusy || !tallyCompany.trim()}
+            onClick={() => void pushToTally('masters')}
+            className="bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white px-4 py-2 rounded-lg text-sm font-semibold"
+          >
+            Push Masters (parties + items)
+          </button>
+          <button
+            disabled={pushBusy || !tallyCompany.trim()}
+            onClick={() => void pushToTally('vouchers')}
+            className="bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white px-4 py-2 rounded-lg text-sm font-semibold"
+          >
+            Push Vouchers (bills + payments)
+          </button>
+          <button
+            disabled={pushBusy || !tallyCompany.trim()}
+            onClick={() => void pushToTally('combined')}
+            className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-4 py-2 rounded-lg text-sm font-semibold"
+          >
+            Push Both (masters + vouchers)
+          </button>
+        </div>
+        {pushError && <p className="text-sm text-rose-600">{pushError}</p>}
+        {pushResult && (
+          <div
+            className={`rounded-lg border p-4 text-sm space-y-2 ${
+              pushResult.ok ? 'border-emerald-300 bg-emerald-50' : 'border-amber-300 bg-amber-50'
+            }`}
+          >
+            <p className="font-medium flex items-center gap-2">
+              {pushResult.ok ? <CheckCircle2 className="w-4 h-4" /> : <AlertTriangle className="w-4 h-4" />}
+              {pushResult.ok
+                ? `Push ho gaya — "${pushResult.tally_company}" (${pushResult.kind})`
+                : pushResult.status === 'tally_off'
+                  ? 'Push nahi hua — Tally band hai'
+                  : `Push problem (${pushResult.status})`}
+            </p>
+            <p>{pushResult.message}</p>
+            {pushResult.status === 'tally_off' && <p>{tallyOffHint}</p>}
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+              <span>Bheja: {pushResult.sent.parties} parties, {pushResult.sent.items} items</span>
+              <span>Bheja: {pushResult.sent.invoices} bills, {pushResult.sent.payments} payments</span>
+              <span>Tally created: {pushResult.counts.created}</span>
+              <span>Tally altered: {pushResult.counts.altered}</span>
+              <span>Ignored: {pushResult.counts.ignored}</span>
+              <span>Errors: {pushResult.counts.errors}</span>
+              <span>Exceptions: {pushResult.counts.exceptions}</span>
+              {pushResult.counts.last_vch_id && <span>Last voucher ID: {pushResult.counts.last_vch_id}</span>}
+            </div>
+            {pushResult.line_errors.length > 0 && (
+              <ul className="list-disc pl-5 text-rose-700 space-y-0.5">
+                {pushResult.line_errors.map((err, i) => (
+                  <li key={i}>{err}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+      </section>
+
+<section className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
         <h3 className="font-semibold text-slate-900">Export to Tally (XML)</h3>
         <p className="text-sm text-slate-500">
           Download the XML and import it in Tally (Gateway of Tally → Import Data → Masters / Vouchers). Masters first, then vouchers.
@@ -803,6 +1187,73 @@ function ClientWorkTab({
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
 
+  // Document collection (WhatsApp one-click reminders; never auto-sent)
+  const [docCollection, setDocCollection] = useState<DocCollectionResult | null>(null);
+  const [docReminders, setDocReminders] = useState<DocCollectionRemindersResult | null>(null);
+  const [docPhone, setDocPhone] = useState('');
+  const [docDueDate, setDocDueDate] = useState('');
+  const [docBusy, setDocBusy] = useState(false);
+  const [docError, setDocError] = useState('');
+
+  const loadDocCollection = async () => {
+    try {
+      const [collection, reminders] = await Promise.all([
+        api.getDocCollection(company.id, period),
+        api.getDocCollectionReminders(period),
+      ]);
+      setDocCollection(collection);
+      setDocReminders(reminders);
+      setDocPhone(collection.phone || company.phone || '');
+      setDocDueDate(collection.due_date || '');
+      setDocError('');
+    } catch (e) {
+      setDocError((e as Error).message);
+    }
+  };
+
+  const saveDocSettings = async () => {
+    setDocBusy(true);
+    try {
+      const collection = await api.saveDocCollection({
+        company_id: company.id,
+        period,
+        due_date: docDueDate || null,
+        phone: docPhone.trim(),
+      });
+      setDocCollection(collection);
+      setDocReminders(await api.getDocCollectionReminders(period));
+      setMessage('Document collection settings saved (due date / WhatsApp number).');
+      setDocError('');
+    } catch (e) {
+      setDocError((e as Error).message);
+    } finally {
+      setDocBusy(false);
+    }
+  };
+
+  const setDocStatus = async (docType: string, status: DocCollectionStatus) => {
+    setDocBusy(true);
+    try {
+      const collection = await api.updateDocCollectionStatus({
+        company_id: company.id,
+        period,
+        doc_type: docType,
+        status,
+      });
+      setDocCollection(collection);
+      setDocReminders(await api.getDocCollectionReminders(period));
+      // Dashboard / legacy checklist are synced server-side; refresh them.
+      const [dash, check] = await Promise.all([api.getClientDashboard(period), api.getChecklist(company.id, period)]);
+      setDashboard(dash.rows);
+      setChecklist(check.items);
+      setDocError('');
+    } catch (e) {
+      setDocError((e as Error).message);
+    } finally {
+      setDocBusy(false);
+    }
+  };
+
   const load = async () => {
     try {
       const [dash, dues, check, tmpl, val, nts] = await Promise.all([
@@ -828,6 +1279,7 @@ function ClientWorkTab({
 
   useEffect(() => {
     void load();
+    void loadDocCollection();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [company.id, period]);
 
@@ -1000,7 +1452,208 @@ function ClientWorkTab({
         </div>
       </section>
 
-      <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
+            <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
+        <h3 className="font-semibold text-slate-900 flex items-center gap-2">
+          <MessageCircle className="w-5 h-5 text-emerald-600" /> Document Collection — WhatsApp Reminders ({period})
+        </h3>
+        <p className="text-sm text-slate-500">
+          Har client ke documents ki checklist, due date se 7/3/1/0 din pehle reminder, aur ek-click WhatsApp button — message
+          ready milega, Send aapko khud dabana hai.
+        </p>
+        {docError && <p className="text-sm text-rose-600">{docError}</p>}
+        {docCollection && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-end gap-3 text-sm">
+              <label>
+                <span className="block text-slate-500 mb-1">Client WhatsApp number</span>
+                <input
+                  className="border border-slate-300 rounded-md px-2 py-2 w-52"
+                  value={docPhone}
+                  onChange={(e) => setDocPhone(e.target.value)}
+                  placeholder="98765 43210"
+                />
+              </label>
+              <label>
+                <span className="block text-slate-500 mb-1">Documents due date</span>
+                <input
+                  type="date"
+                  className="border border-slate-300 rounded-md px-2 py-2"
+                  value={docDueDate}
+                  onChange={(e) => setDocDueDate(e.target.value)}
+                />
+              </label>
+              <button
+                disabled={docBusy}
+                onClick={() => void saveDocSettings()}
+                className="bg-slate-800 hover:bg-slate-900 disabled:opacity-50 text-white px-4 py-2 rounded-lg text-sm font-semibold"
+              >
+                Save number / due date
+              </button>
+              <span className="text-slate-600 pb-2">
+                {company.name}: {docCollection.summary.received}/{docCollection.summary.applicable} documents mile (
+                {docCollection.summary.completion_pct}%)
+                {docCollection.summary.is_complete ? ' — sab aa gaya' : ` — ${docCollection.summary.pending} baaki`}
+              </span>
+            </div>
+            <div className="space-y-2">
+              {docCollection.items.map((item) => (
+                <div key={item.doc_type} className="flex flex-wrap items-center gap-3 text-sm">
+                  <span className="w-64">
+                    {item.label}
+                    {item.status === 'received' && item.received_date && (
+                      <span className="block text-xs text-emerald-700">Mila: {item.received_date}</span>
+                    )}
+                  </span>
+                  {(
+                    [
+                      ['received', 'Received'],
+                      ['pending', 'Pending'],
+                      ['not_applicable', 'Not applicable'],
+                    ] as Array<[DocCollectionStatus, string]>
+                  ).map(([status, label]) => (
+                    <button
+                      key={status}
+                      disabled={docBusy}
+                      onClick={() => void setDocStatus(item.doc_type, status)}
+                      className={`px-3 py-1 rounded-full border text-xs font-medium disabled:opacity-50 ${
+                        item.status === status
+                          ? status === 'received'
+                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            : status === 'pending'
+                              ? 'bg-amber-500 text-white border-amber-500'
+                              : 'bg-slate-500 text-white border-slate-500'
+                          : 'border-slate-300 text-slate-600'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              ))}
+            </div>
+            <div className="flex flex-wrap items-center gap-3">
+              {docCollection.whatsapp.link ? (
+                <a
+                  href={docCollection.whatsapp.link}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-lg text-sm font-semibold flex items-center gap-2"
+                >
+                  <MessageCircle className="w-4 h-4" /> {company.name} ko WhatsApp par bhejo
+                </a>
+              ) : (
+                <span className="text-sm text-amber-700">
+                  WhatsApp button ke liye sahi mobile number chahiye
+                  {docCollection.whatsapp.phone_error ? `: ${docCollection.whatsapp.phone_error}` : ''} Number upar daal kar
+                  Save karo.
+                </span>
+              )}
+              <details className="text-sm">
+                <summary className="cursor-pointer text-slate-600">Message preview</summary>
+                <pre className="mt-2 whitespace-pre-wrap border border-slate-200 rounded-lg p-3 bg-slate-50 max-w-xl">
+                  {docCollection.whatsapp.message}
+                </pre>
+              </details>
+            </div>
+          </div>
+        )}
+
+        {docReminders && (
+          <div className="space-y-4">
+            <div>
+              <p className="text-sm font-medium mb-2">
+                Aaj ke reminders ({docReminders.today}) — {docReminders.reminders.length} client(s)
+              </p>
+              {docReminders.reminders.length === 0 ? (
+                <p className="text-sm text-emerald-700">Aaj koi reminder nahi hai. (Due date se 7/3/1/0 din pehle aur overdue par dikhega.)</p>
+              ) : (
+                <div className="space-y-2">
+                  {docReminders.reminders.map((r) => (
+                    <div
+                      key={`${r.client_id}-${r.period}`}
+                      className={`border rounded-lg px-3 py-2 text-sm flex flex-wrap items-center gap-3 ${
+                        r.is_overdue ? 'border-rose-300 bg-rose-50' : 'border-amber-300 bg-amber-50'
+                      }`}
+                    >
+                      <div className="min-w-56">
+                        <span className="font-medium">{r.client_name}</span>
+                        <span className="text-slate-500"> · {r.period}</span>
+                        <div className="text-xs text-slate-600">
+                          Due {r.due_date} ({r.is_overdue ? `${-r.days_left} din overdue` : `${r.days_left} din baaki`}) — baaki:{' '}
+                          {r.pending_labels.join(', ')}
+                        </div>
+                      </div>
+                      {r.whatsapp_link ? (
+                        <a
+                          href={r.whatsapp_link}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" /> WhatsApp reminder
+                        </a>
+                      ) : (
+                        <span className="text-xs text-amber-700">Number galat/missing{r.phone_error ? `: ${r.phone_error}` : ''}</span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div>
+              <p className="text-sm font-medium mb-2">Sab clients — {docReminders.period_label} documents</p>
+              <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                <table className="w-full text-sm">
+                  <thead className="bg-slate-50 text-left">
+                    <tr>
+                      <th className="px-3 py-2">Client</th>
+                      <th className="px-3 py-2">Documents</th>
+                      <th className="px-3 py-2">Baaki</th>
+                      <th className="px-3 py-2">WhatsApp</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {docReminders.clients.map((c) => (
+                      <tr key={c.client_id} className={Number(c.client_id) === company.id ? 'bg-rose-50/40' : ''}>
+                        <td className="px-3 py-2">
+                          <button onClick={() => onSwitchCompany(Number(c.client_id))} className="font-semibold hover:text-rose-600 text-left">
+                            {c.client_name}
+                          </button>
+                          <div className="text-xs text-slate-500">{c.phone || 'number nahi hai'}</div>
+                        </td>
+                        <td className="px-3 py-2">
+                          {c.received}/{c.applicable} mile ({c.completion_pct}%)
+                          {c.due_date && <div className="text-xs text-slate-500">Due {c.due_date}</div>}
+                        </td>
+                        <td className="px-3 py-2 text-xs">{c.pending_labels.length ? c.pending_labels.join(', ') : 'Sab aa gaya'}</td>
+                        <td className="px-3 py-2">
+                          {c.whatsapp_link ? (
+                            <a
+                              href={c.whatsapp_link}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5"
+                            >
+                              <MessageCircle className="w-3.5 h-3.5" /> WhatsApp
+                            </a>
+                          ) : (
+                            <span className="text-xs text-amber-700" title={c.phone_error || ''}>
+                              Number theek karo
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <p className="text-xs text-slate-500 border border-slate-200 bg-slate-50 rounded-lg p-3">{docReminders.auto_send_note}</p>
+          </div>
+        )}
+      </section>
+
+<section className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
         <h3 className="font-semibold text-slate-900">
           GSTR-1 / 3B Validation — {period}
           {validation && (

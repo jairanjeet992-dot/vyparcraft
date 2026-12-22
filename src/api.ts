@@ -10,6 +10,10 @@ import type {
   BankStatementEntry,
   BillDocumentResult,
   BillImportParseResult,
+  BillOcrResult,
+  DocCollectionRemindersResult,
+  DocCollectionResult,
+  DocCollectionStatus,
   CaClientPortfolioRow,
   ChecklistItem,
   ClientDashboardRow,
@@ -25,6 +29,8 @@ import type {
   SettlementParseResult,
   SettlementRow,
   TallyImportParseResult,
+  TallyPushResult,
+  TallyTestResult,
   TallyLedgerDraft,
   TallyStockItemDraft,
   TallyVoucherDraft,
@@ -445,9 +451,27 @@ export const api = {
     request<EinvoiceQrResult>('/api/bill-import/parse-qr', { method: 'POST', body: JSON.stringify({ text }) }),
   getOcrStatus: () =>
     request<{ photo_ocr_available: boolean; engine: string; message: string }>('/api/bill-import/ocr-status'),
+  // Bill photo OCR: returns review fields only — nothing is posted.
+  ocrBillPhoto: (company_id: number, file_name: string, file_base64: string) =>
+    request<BillOcrResult>('/api/bill-ocr', {
+      method: 'POST',
+      body: JSON.stringify({ company_id, file_name, file_base64 }),
+    }),
   // Accountant automation Phase 3: Tally + e-commerce settlement
   tallyExportUrl: (companyId: number, kind: 'masters' | 'vouchers' | 'both') =>
     `/api/tally/export?companyId=${companyId}&kind=${kind}`,
+  // TallyPrime direct push (HTTP XML). Tally-off etc. come back as
+  // ok:false + status, not as thrown errors, so the UI can show them.
+  testTallyConnection: (url: string) =>
+    request<TallyTestResult>('/api/tally/test', { method: 'POST', body: JSON.stringify({ url }) }),
+  pushToTally: (data: {
+    company_id: number;
+    url: string;
+    tally_company: string;
+    kind: 'masters' | 'vouchers' | 'combined';
+    from?: string;
+    to?: string;
+  }) => request<TallyPushResult>('/api/tally/push', { method: 'POST', body: JSON.stringify(data) }),
   parseTallyImport: (company_id: number, data_base64?: string, xml_text?: string) =>
     request<TallyImportParseResult>('/api/tally/import/parse', {
       method: 'POST',
@@ -499,6 +523,22 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ company_id, period, items }),
     }),
+  // Document collection: checklist + WhatsApp one-click reminders.
+  // Nothing is auto-sent; links open WhatsApp with the message ready.
+  getDocCollection: (companyId: number, period: string) =>
+    request<DocCollectionResult>(`/api/doc-collection?company_id=${companyId}&period=${period}`),
+  saveDocCollection: (data: { company_id: number; period: string; due_date?: string | null; phone?: string }) =>
+    request<DocCollectionResult>('/api/doc-collection', { method: 'POST', body: JSON.stringify(data) }),
+  updateDocCollectionStatus: (data: {
+    company_id: number;
+    period: string;
+    doc_type: string;
+    status: DocCollectionStatus;
+    received_date?: string;
+    note?: string;
+  }) => request<DocCollectionResult>('/api/doc-collection/status', { method: 'POST', body: JSON.stringify(data) }),
+  getDocCollectionReminders: (period: string) =>
+    request<DocCollectionRemindersResult>(`/api/doc-collection/reminders/today?period=${period}`),
   getDocRequestTemplate: (companyId: number, period: string) =>
     request<{ pending: string[]; text: string; note: string }>(
       `/api/ca/doc-request-template?companyId=${companyId}&period=${period}`,

@@ -971,3 +971,146 @@ export interface SmartChecksResult {
   month_end: MonthEndItem[];
   note: string;
 }
+
+// --- TallyPrime direct push / bill photo OCR / document collection ---
+export type TallyPushStatus = 'ok' | 'tally_off' | 'http_error' | 'tally_error' | 'invalid_url' | 'invalid_xml' | 'nothing_to_push';
+
+export interface TallyTestResult {
+  ok: boolean;
+  status: TallyPushStatus;
+  url: string;
+  http_status: number | null;
+  companies: string[];
+  line_errors: string[];
+  message: string;
+  error_code: string;
+}
+
+export interface TallyPushResult {
+  ok: boolean;
+  status: TallyPushStatus;
+  kind: 'masters' | 'vouchers' | 'combined';
+  tally_company: string;
+  url: string;
+  sent: { parties: number; items: number; invoices: number; payments: number; vouchers: number };
+  counts: {
+    created: number;
+    altered: number;
+    deleted: number;
+    ignored: number;
+    cancelled: number;
+    errors: number;
+    exceptions: number;
+    last_vch_id: string;
+  };
+  line_errors: string[];
+  error_code: string;
+  http_status: number | null;
+  message: string;
+}
+
+export interface BillOcrFields {
+  party_name: string | null;
+  party_gstin: string | null;
+  invoice_no: string | null;
+  invoice_date: string | null;
+  taxable_value: number | null;
+  cgst: number | null;
+  sgst: number | null;
+  igst: number | null;
+  cess: number | null;
+  total_tax: number | null;
+  gst_rate: number | null;
+  grand_total: number | null;
+  items: Array<{ item_name: string; hsn_sac: string; qty: number; rate: number; gst_rate: number; amount: number }>;
+  warnings: string[];
+  confidence: number;
+}
+
+export interface BillOcrResult {
+  company_id: number;
+  file_name: string;
+  status: 'ok' | 'unreadable' | 'needs_ocr';
+  engine: string;
+  raw_text: string;
+  ocr_confidence: number | null;
+  fields: BillOcrFields | null;
+  message?: string;
+}
+
+export type DocCollectionStatus = 'pending' | 'received' | 'not_applicable';
+
+export interface DocCollectionItem {
+  client_id: number;
+  client_name: string;
+  phone: string | null;
+  period: string;
+  doc_type: string;
+  label: string;
+  status: DocCollectionStatus;
+  received_date: string | null;
+  note: string;
+  due_date: string | null;
+}
+
+export interface DocCollectionSummary {
+  total: number;
+  applicable: number;
+  received: number;
+  pending: number;
+  not_applicable: number;
+  completion_pct: number;
+  is_complete: boolean;
+}
+
+export interface DocCollectionResult {
+  company_id: number;
+  company_name: string;
+  period: string;
+  period_label: string;
+  due_date: string | null;
+  phone: string;
+  items: DocCollectionItem[];
+  summary: DocCollectionSummary;
+  whatsapp: { message: string; link: string | null; phone_error: string | null; delivery_mode: string };
+  auto_send_note: string;
+}
+
+export interface DocCollectionReminder {
+  client_id: number;
+  client_name: string;
+  phone: string | null;
+  period: string;
+  due_date: string;
+  remind_date: string;
+  days_left: number;
+  is_overdue: boolean;
+  pending_labels: string[];
+  summary: DocCollectionSummary;
+  message: string;
+  whatsapp_link: string | null;
+  phone_error: string | null;
+  delivery_mode: string;
+}
+
+export interface DocCollectionClientSummary extends DocCollectionSummary {
+  client_id: number;
+  client_name: string;
+  period: string;
+  due_date: string | null;
+  pending_labels: string[];
+  phone: string;
+  whatsapp_link: string | null;
+  whatsapp_message: string;
+  phone_error: string | null;
+}
+
+export interface DocCollectionRemindersResult {
+  today: string;
+  period: string;
+  period_label: string;
+  reminders: DocCollectionReminder[];
+  clients: DocCollectionClientSummary[];
+  delivery_mode: string;
+  auto_send_note: string;
+}
