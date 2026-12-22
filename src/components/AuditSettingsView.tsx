@@ -1,5 +1,23 @@
 import React, { useEffect, useState } from 'react';
-import { Lock, Plus, Save, Search, Trash2, UserPlus } from 'lucide-react';
+import {
+  Bell,
+  BookOpen,
+  Building2,
+  Coins,
+  FileText,
+  Lock,
+  MessageSquare,
+  Package,
+  Plus,
+  Printer,
+  Save,
+  Search,
+  Settings,
+  ShieldCheck,
+  Trash2,
+  UserPlus,
+  Users,
+} from 'lucide-react';
 import { api, formatINR } from '../api';
 import { getPrintSettings, PRINT_PRESETS, savePrintSettings, type PrintDesignPreset, type PrintSettings } from '../utils/printSettings';
 import {
@@ -75,18 +93,23 @@ type SettingsTab =
   | 'MULTI CURRENCY'
   | 'MULTI FIRM & STAFF';
 
-const SETTINGS_TABS: SettingsTab[] = [
-  'GENERAL',
-  'TRANSACTION',
-  'PRINT',
-  'TAXES & GST',
-  'TRANSACTION MESSAGE',
-  'PARTY',
-  'ITEM',
-  'SERVICE REMINDERS',
-  'ACCOUNTING',
-  'MULTI CURRENCY',
-  'MULTI FIRM & STAFF',
+const SETTINGS_NAV: Array<{
+  id: SettingsTab;
+  label: string;
+  group: string;
+  icon: React.FC<{ className?: string }>;
+}> = [
+  { id: 'GENERAL', label: 'General & Security', group: 'Workspace', icon: Settings },
+  { id: 'MULTI FIRM & STAFF', label: 'Firms & Staff', group: 'Workspace', icon: Building2 },
+  { id: 'TAXES & GST', label: 'Company & GST', group: 'Tax & Billing', icon: ShieldCheck },
+  { id: 'TRANSACTION', label: 'Transactions & Numbering', group: 'Tax & Billing', icon: FileText },
+  { id: 'PRINT', label: 'Invoice & Print', group: 'Tax & Billing', icon: Printer },
+  { id: 'PARTY', label: 'Party Settings', group: 'Masters', icon: Users },
+  { id: 'ITEM', label: 'Item & Stock Settings', group: 'Masters', icon: Package },
+  { id: 'TRANSACTION MESSAGE', label: 'WhatsApp / SMS Templates', group: 'Communication', icon: MessageSquare },
+  { id: 'SERVICE REMINDERS', label: 'Service Reminders', group: 'Communication', icon: Bell },
+  { id: 'ACCOUNTING', label: 'Accounting & Books Lock', group: 'Finance', icon: BookOpen },
+  { id: 'MULTI CURRENCY', label: 'Multi-Currency', group: 'Finance', icon: Coins },
 ];
 
 function loadBoolPref(key: string, fallback: boolean): boolean {
@@ -286,40 +309,61 @@ export function SettingsView({ company, states, users, onRefresh, onSelectCompan
     onSelectCompany(created.id);
   };
 
-  const visibleTabs = SETTINGS_TABS.filter((t) =>
-    !settingsSearch.trim() || t.toLowerCase().includes(settingsSearch.trim().toLowerCase()),
+  const visibleTabs = SETTINGS_NAV.filter(
+    (t) =>
+      !settingsSearch.trim() ||
+      t.label.toLowerCase().includes(settingsSearch.trim().toLowerCase()) ||
+      t.id.toLowerCase().includes(settingsSearch.trim().toLowerCase()) ||
+      t.group.toLowerCase().includes(settingsSearch.trim().toLowerCase()),
   );
 
+  let lastSettingsGroup = '';
+
   return (
-    <div className="flex flex-col lg:flex-row bg-white rounded-xl border border-slate-200 overflow-hidden min-h-[75vh]">
-      {/* Left Dark Settings Sub-Sidebar matching VyaparApp */}
-      <aside className="no-print w-full lg:w-60 bg-slate-900 text-slate-100 shrink-0 flex flex-col">
-        <div className="p-4 border-b border-slate-800 space-y-3">
-          <h2 className="text-base font-bold text-white">Settings</h2>
+    <div className="flex flex-col lg:flex-row bg-white rounded-xl border border-slate-200 shadow-2xs overflow-hidden min-h-[75vh]">
+      {/* Clean Light Categorized Settings Panel */}
+      <aside className="no-print w-full lg:w-64 bg-slate-50/80 border-b lg:border-b-0 lg:border-r border-slate-200 shrink-0 flex flex-col">
+        <div className="p-4 border-b border-slate-200 space-y-2.5 bg-white">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-bold text-slate-900">Settings</h2>
+            <span className="text-[10px] font-medium text-slate-400">{visibleTabs.length} sections</span>
+          </div>
           <div className="relative">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               value={settingsSearch}
               onChange={(e) => setSettingsSearch(e.target.value)}
               placeholder="Search settings..."
-              className="w-full pl-8 pr-2.5 py-1.5 bg-slate-800 border border-slate-700 rounded-md text-xs text-slate-100 placeholder:opacity-65 focus:outline-none"
+              className="w-full pl-8 pr-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-rose-500"
             />
           </div>
         </div>
-        <nav className="py-2 flex-1">
+        <nav className="p-2 flex-1 overflow-y-auto space-y-0.5">
           {visibleTabs.map((t) => {
-            const active = settingsTab === t;
+            const Icon = t.icon;
+            const active = settingsTab === t.id;
+            const showGroup = t.group !== lastSettingsGroup;
+            lastSettingsGroup = t.group;
             return (
-              <button
-                key={t}
-                type="button"
-                onClick={() => setSettingsTab(t)}
-                className={`w-full text-left px-4 py-3 text-xs font-semibold tracking-wide transition-colors ${
-                  active ? 'bg-white text-slate-900' : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-                }`}
-              >
-                {t}
-              </button>
+              <React.Fragment key={t.id}>
+                {showGroup && (
+                  <div className="px-3 pt-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                    {t.group}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSettingsTab(t.id)}
+                  className={`w-full flex items-center gap-2.5 text-left px-3 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-rose-50 text-rose-700 font-semibold border border-rose-200/80'
+                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 border border-transparent'
+                  }`}
+                >
+                  <Icon className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-rose-600' : 'text-slate-400'}`} />
+                  <span className="truncate">{t.label}</span>
+                </button>
+              </React.Fragment>
             );
           })}
         </nav>

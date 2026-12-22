@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Bell, Lock, Plus, RefreshCw, Search, Settings as SettingsIcon } from 'lucide-react';
+import { Bell, ChevronRight, Lock, Plus, RefreshCw, Settings as SettingsIcon } from 'lucide-react';
 import { api, setDisplayCurrency, setPrefsCompanyId, type CurrencyCode } from './api';
 import { AuditView, SettingsView } from './components/AuditSettingsView';
 import { BankingView } from './components/BankingView';
@@ -13,7 +13,7 @@ import { InventoryAdvView } from './components/InventoryAdvView';
 import { ItemsView, PartiesView } from './components/PartiesItemsView';
 import { PaymentsExpensesView } from './components/PaymentsExpensesView';
 import { ReportsView } from './components/ReportsView';
-import { Sidebar, type NavTab } from './components/Sidebar';
+import { getActiveNavTitle, MobileMenuButton, Sidebar, type NavTab } from './components/Sidebar';
 import { TaxAssistantView } from './components/TaxAssistantView';
 import { getCompanyNumPref } from './utils/appPrefs';
 import type {
@@ -75,6 +75,8 @@ export function App() {
   const [reportInitialTab, setReportInitialTab] = useState<string>('sale_invoices');
   const [bankingInitialTab, setBankingInitialTab] = useState<'banks' | 'cash' | 'cheques' | 'loans'>('banks');
   const [showBell, setShowBell] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   setDisplayCurrency(currency);
@@ -145,16 +147,20 @@ export function App() {
       if (k === 's') {
         e.preventDefault();
         setBillingQuickLaunch({ docType: 'sale', seq: Date.now() });
+        setActiveSubKey('billing:sale');
         setActiveTab('billing');
       } else if (k === 'p') {
         e.preventDefault();
         setBillingQuickLaunch({ docType: 'purchase', seq: Date.now() });
+        setActiveSubKey('billing:purchase');
         setActiveTab('billing');
       } else if (k === 'r') {
         e.preventDefault();
+        setActiveSubKey('');
         setActiveTab('reports');
       } else if (k === 'd') {
         e.preventDefault();
+        setActiveSubKey('');
         setActiveTab('dashboard');
       }
     };
@@ -178,11 +184,17 @@ export function App() {
     );
   }
 
+  const activePage = getActiveNavTitle(activeTab, activeSubKey);
+
   return (
-    <div className="min-h-screen flex bg-slate-50">
+    <div className="h-screen overflow-hidden flex bg-slate-50">
       <Sidebar
         activeTab={activeTab}
         activeSubKey={activeSubKey}
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
+        mobileOpen={mobileNavOpen}
+        onCloseMobile={() => setMobileNavOpen(false)}
         onSelectTab={(tab, subTab, isQuickAdd) => {
           setActiveSubKey(subTab ? `${tab}:${subTab}` : '');
           if (tab === 'banking' && subTab) {
@@ -216,117 +228,102 @@ export function App() {
         onQuickSearchSubmit={() => {
           if (!quickSearch.trim()) return;
           const q = quickSearch.toLowerCase();
-          if (parties.some((p) => p.name.toLowerCase().includes(q))) setActiveTab('parties');
-          else if (items.some((i) => i.name.toLowerCase().includes(q) || i.hsn_sac.includes(q))) setActiveTab('items');
-          else if (q.includes('report') || q.includes('profit') || q.includes('balance') || q.includes('trial')) setActiveTab('reports');
-          else if (q.includes('gst') || q.includes('gstr')) setActiveTab('returns');
-          else setActiveTab('billing');
+          if (parties.some((p) => p.name.toLowerCase().includes(q))) {
+            setActiveSubKey('');
+            setActiveTab('parties');
+          } else if (items.some((i) => i.name.toLowerCase().includes(q) || i.hsn_sac.includes(q))) {
+            setActiveSubKey('');
+            setActiveTab('items');
+          } else if (q.includes('report') || q.includes('profit') || q.includes('balance') || q.includes('trial')) {
+            setActiveSubKey('');
+            setActiveTab('reports');
+          } else if (q.includes('gst') || q.includes('gstr')) {
+            setActiveSubKey('');
+            setActiveTab('returns');
+          } else {
+            setActiveSubKey('billing:sale');
+            setActiveTab('billing');
+          }
         }}
         searchInputRef={searchInputRef}
       />
 
-      <div className="flex-1 flex flex-col min-w-0">
-        {/* Vyapar-style slim utility menu bar */}
-        <div className="no-print bg-white border-b border-slate-200 px-5 py-1.5 flex items-center justify-between text-[11px] text-slate-600">
-          <div className="flex items-center gap-4">
-            <button type="button" onClick={() => setActiveTab('settings')} className="hover:text-slate-900 font-medium">
-              Company
-            </button>
-            <button type="button" onClick={() => setActiveTab('tax_assistant')} className="hover:text-slate-900 font-medium">
-              Help
-            </button>
+      <div className="flex-1 flex flex-col min-w-0 h-screen overflow-hidden">
+        {/* Unified Top Header with Breadcrumb, Company Badge & Quick Actions */}
+        <header className="no-print bg-white border-b border-slate-200 px-4 lg:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <MobileMenuButton onClick={() => setMobileNavOpen(true)} />
+            <div className="flex items-center gap-1.5 text-xs min-w-0">
+              <span className="text-slate-400 font-medium hidden sm:inline">{activePage.section}</span>
+              <ChevronRight className="w-3.5 h-3.5 text-slate-300 hidden sm:inline shrink-0" />
+              <h2 className="font-bold text-sm text-slate-900 truncate">{activePage.title}</h2>
+            </div>
+            <span className="hidden md:inline-block h-4 w-px bg-slate-200" />
             <button
               type="button"
-              onClick={() => setActiveTab('dashboard')}
-              title="Shortcuts: Ctrl+F Search | Alt+S Sale | Alt+P Purchase | Alt+R Reports | Alt+D Home"
-              className="hover:text-slate-900 font-medium"
-            >
-              Shortcuts
-            </button>
-            <button
-              type="button"
-              onClick={() => void loadAll(activeCompany.id, period)}
-              title="Refresh Data"
-              className="p-0.5 rounded hover:bg-slate-100 text-slate-500 hover:text-slate-900"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-            </button>
-          </div>
-          <div className="hidden sm:flex items-center gap-3 text-[11px] text-slate-500">
-            <span>Offline SQLite3 • FY 2026-27</span>
-            <span className="text-emerald-600 font-medium">● Ready</span>
-          </div>
-        </div>
-
-        {/* Clean sub-header with Business Name & Quick Action Pills */}
-        <header className="no-print bg-white border-b border-slate-200 px-6 py-2.5 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-4 min-w-0">
-            <button
-              type="button"
-              onClick={() => setActiveTab('settings')}
-              className="flex items-center gap-2 text-left group shrink-0"
+              onClick={() => {
+                setActiveSubKey('');
+                setActiveTab('settings');
+              }}
+              className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-100 hover:bg-slate-200/70 text-xs text-slate-700 transition-colors cursor-pointer max-w-[220px]"
               title="Edit Business Name & GSTIN in Settings"
             >
-              <span className="w-2 h-2 rounded-full bg-rose-600 inline-block" />
-              <span className="font-semibold text-sm text-slate-700 group-hover:text-slate-900">
-                {activeCompany.name || 'Enter Business Name'}
-              </span>
-              {activeCompany.gstin && (
-                <span className="hidden xl:inline-block text-[11px] text-slate-400 font-normal">
-                  ({activeCompany.gstin})
-                </span>
-              )}
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+              <span className="font-medium truncate">{activeCompany.name || 'Enter Business Name'}</span>
             </button>
-            <div className="hidden md:flex items-center relative w-64">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 pointer-events-none" />
-              <input
-                value={quickSearch}
-                onChange={(e) => setQuickSearch(e.target.value)}
-                placeholder="Search Transactions"
-                className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-full text-slate-700 placeholder:opacity-65 focus:outline-none focus:ring-1 focus:ring-rose-500"
-              />
-            </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
               onClick={() => {
-                setBillingQuickLaunch({ docType: 'sale', seq: Date.now() });
+                setBillingQuickLaunch({ docType: 'sale', seq: Date.now(), openForm: true });
+                setActiveSubKey('billing:sale');
                 setActiveTab('billing');
               }}
-              className="inline-flex items-center gap-1 bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 px-3.5 py-1.5 rounded-full text-xs font-semibold cursor-pointer"
+              className="inline-flex items-center gap-1 bg-rose-600 hover:bg-rose-700 text-white px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer shadow-xs"
             >
               <Plus className="w-3.5 h-3.5" /> {lang === 'hi' ? 'बिक्री जोड़ें' : 'Add Sale'}
             </button>
             <button
               onClick={() => {
-                setBillingQuickLaunch({ docType: 'purchase', seq: Date.now() });
+                setBillingQuickLaunch({ docType: 'purchase', seq: Date.now(), openForm: true });
+                setActiveSubKey('billing:purchase');
                 setActiveTab('billing');
               }}
-              className="inline-flex items-center gap-1 bg-blue-50 hover:bg-blue-100 text-blue-600 border border-blue-200 px-3.5 py-1.5 rounded-full text-xs font-semibold cursor-pointer"
+              className="inline-flex items-center gap-1 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" /> {lang === 'hi' ? 'खरीद जोड़ें' : 'Add Purchase'}
             </button>
             <button
               onClick={() => {
                 setPaymentsQuickLaunch({ mode: 'payment_in', seq: Date.now(), openForm: true });
+                setActiveSubKey('payments:payment_in');
                 setActiveTab('payments');
               }}
               title="Record Payment-In"
-              className="inline-flex items-center justify-center w-7 h-7 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-full text-xs font-semibold cursor-pointer"
+              className="hidden sm:inline-flex items-center gap-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
             >
-              <Plus className="w-3.5 h-3.5" />
+              <Plus className="w-3.5 h-3.5" /> Payment In
             </button>
+            <span className="hidden xl:inline-block h-4 w-px bg-slate-200 mx-0.5" />
             {localStorage.getItem('vyparcraft_multi_ccy') !== 'false' && (
-              <select value={currency} onChange={(e) => setCurrency(e.target.value as CurrencyCode)} className="border border-slate-200 rounded-full px-2.5 py-1 text-xs bg-slate-50">
+              <select value={currency} onChange={(e) => setCurrency(e.target.value as CurrencyCode)} className="border border-slate-200 rounded-lg px-2 py-1 text-xs bg-slate-50">
                 <option value="INR">INR ₹</option>
                 <option value="USD">USD $</option>
                 <option value="AED">AED</option>
               </select>
             )}
-            <select value={lang} onChange={(e) => setLang(e.target.value as 'en' | 'hi')} className="border border-slate-200 rounded-full px-2.5 py-1 text-xs bg-slate-50">
+            <select value={lang} onChange={(e) => setLang(e.target.value as 'en' | 'hi')} className="border border-slate-200 rounded-lg px-2 py-1 text-xs bg-slate-50">
               <option value="en">EN</option>
               <option value="hi">हिंदी</option>
             </select>
+            <button
+              type="button"
+              onClick={() => void loadAll(activeCompany.id, period)}
+              title="Refresh Data (Offline SQLite3 • FY 2026-27)"
+              className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+            >
+              <RefreshCw className="w-4 h-4" />
+            </button>
             {localStorage.getItem('vyparcraft_passcode') && (
               <button
                 onClick={() => {
@@ -335,7 +332,7 @@ export function App() {
                   setPasscodeLocked(true);
                 }}
                 title="Lock App with 4-Digit Passcode"
-                className="inline-flex items-center gap-1 bg-slate-900 hover:bg-slate-800 text-white px-2.5 py-1 rounded-full text-xs font-medium"
+                className="inline-flex items-center gap-1 bg-slate-900 hover:bg-slate-800 text-white px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer"
               >
                 <Lock className="w-3 h-3" /> Lock
               </button>
@@ -351,7 +348,7 @@ export function App() {
                     type="button"
                     onClick={() => setShowBell((v) => !v)}
                     title="Alerts: Overdue Invoices, Low Stock & GST Filings"
-                    className="relative p-1.5 rounded-full text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+                    className="relative p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
                   >
                     <Bell className="w-4 h-4" />
                     {totalAlerts > 0 && (
@@ -368,7 +365,7 @@ export function App() {
                       </div>
                       <button
                         type="button"
-                        onClick={() => { setShowBell(false); setActiveTab('billing'); }}
+                        onClick={() => { setShowBell(false); setActiveSubKey('billing:sale'); setActiveTab('billing'); }}
                         className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-50 flex justify-between"
                       >
                         <span>Unpaid / Overdue Sales</span>
@@ -376,7 +373,7 @@ export function App() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => { setShowBell(false); setActiveTab('items'); }}
+                        onClick={() => { setShowBell(false); setActiveSubKey(''); setActiveTab('items'); }}
                         className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-50 flex justify-between"
                       >
                         <span>Low Stock Items</span>
@@ -384,7 +381,7 @@ export function App() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => { setShowBell(false); setActiveTab('returns'); }}
+                        onClick={() => { setShowBell(false); setActiveSubKey('returns'); setActiveTab('returns'); }}
                         className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-50 flex justify-between"
                       >
                         <span>GSTR-3B Net Payable</span>
@@ -397,9 +394,9 @@ export function App() {
             })()}
             <button
               type="button"
-              onClick={() => setActiveTab('settings')}
+              onClick={() => { setActiveSubKey(''); setActiveTab('settings'); }}
               title="Settings"
-              className="p-1.5 rounded-full text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+              className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
             >
               <SettingsIcon className="w-4 h-4" />
             </button>
