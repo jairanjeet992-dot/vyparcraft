@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { ArrowDownLeft, ArrowUpRight, BellRing, Gift, MessageSquare, Plus, Printer, Trash2, Wallet, X } from 'lucide-react';
 import { api, formatINR } from '../api';
-import { computePartyAdvanceCredit } from '../utils/appPrefs';
+import { computePartyAdvanceCredit, getCompanyBoolPref } from '../utils/appPrefs';
 import type {
   Company,
   Expense,
@@ -197,7 +197,7 @@ export function PaymentsExpensesView({
         >
           Service Reminders ({reminders.filter((r) => r.status === 'pending').length})
         </button>
-        {localStorage.getItem('vyparcraft_party_loyalty') !== 'false' && (
+        {getCompanyBoolPref('vyparcraft_party_loyalty', true, company.id) && (
           <button
             onClick={() => setTab('loyalty')}
             className={`px-4 py-2 text-sm font-medium border-b-2 ${tab === 'loyalty' ? 'border-rose-600 text-rose-600' : 'border-transparent text-slate-500'}`}

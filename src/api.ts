@@ -2,8 +2,32 @@ import type {
   AppUser,
   AuditTrail,
   BankAccount,
+  BankColumnMapping,
+  BankImportParseResult,
+  BankImportPostResult,
+  BankImportRow,
+  BankImportSession,
   BankStatementEntry,
+  BillDocumentResult,
+  BillImportParseResult,
   CaClientPortfolioRow,
+  ChecklistItem,
+  ClientDashboardRow,
+  DueDateEvent,
+  GstrCheckIssue,
+  NoticeRecord,
+  EinvoiceQrResult,
+  RegisterBill,
+  SmartChecksResult,
+  TdsCredit,
+  TdsMatchResult,
+  TdsParseResult,
+  SettlementParseResult,
+  SettlementRow,
+  TallyImportParseResult,
+  TallyLedgerDraft,
+  TallyStockItemDraft,
+  TallyVoucherDraft,
   CashAdjustment,
   ChequeRecord,
   Company,
@@ -39,7 +63,9 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: res.statusText }));
-    throw new Error(err.error || 'Request failed');
+    const e = new Error(err.error || 'Request failed') as Error & { code?: string };
+    if (err.code) e.code = err.code;
+    throw e;
   }
   return res.json();
 }
@@ -359,11 +385,152 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ company_id, bank_account_id, entries }),
     }),
+
+  // Bank Statement Import (generic multi-format, review before post)
+  parseBankImport: (data: {
+    company_id: number;
+    bank_account_id?: number | null;
+    bank_name?: string;
+    file_name: string;
+    data_base64: string;
+    password?: string;
+    mapping?: BankColumnMapping;
+    save_mapping?: boolean;
+    session_id?: number | null;
+  }) =>
+    request<BankImportParseResult>('/api/bank-import/parse', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  postBankImport: (data: {
+    company_id: number;
+    session_id: number;
+    bank_account_id?: number | null;
+    rows: BankImportRow[];
+  }) =>
+    request<BankImportPostResult>('/api/bank-import/post', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  getBankImportHistory: (companyId: number) =>
+    request<BankImportSession[]>(`/api/bank-import/history?companyId=${companyId}`),
+  getBankImportSession: (companyId: number, id: number) =>
+    request<BankImportSession>(`/api/bank-import/history/${id}?companyId=${companyId}`),
   bulkImportInvoices: (company_id: number, csv: string) =>
     request<{ imported: number; skipped: string[] }>('/api/ca/bulk-import-invoices', {
       method: 'POST',
       body: JSON.stringify({ company_id, csv }),
     }),
+  // Accountant automation Phase 2: bill/register import (review before post)
+  parseBillRegister: (data: {
+    company_id: number;
+    doc_type: 'sale' | 'purchase';
+    file_name: string;
+    data_base64: string;
+    mapping?: Record<string, string>;
+    save_mapping?: boolean;
+    source_name?: string;
+  }) => request<BillImportParseResult>('/api/bill-import/parse', { method: 'POST', body: JSON.stringify(data) }),
+  postBillRegister: (company_id: number, bills: RegisterBill[]) =>
+    request<{ posted: number; skipped: string[] }>('/api/bill-import/post', {
+      method: 'POST',
+      body: JSON.stringify({ company_id, bills }),
+    }),
+  parseBillDocument: (file_name: string, data_base64: string, password?: string) =>
+    request<BillDocumentResult>('/api/bill-import/parse-document', {
+      method: 'POST',
+      body: JSON.stringify({ file_name, data_base64, password }),
+    }),
+  parseEinvoiceQr: (text: string) =>
+    request<EinvoiceQrResult>('/api/bill-import/parse-qr', { method: 'POST', body: JSON.stringify({ text }) }),
+  getOcrStatus: () =>
+    request<{ photo_ocr_available: boolean; engine: string; message: string }>('/api/bill-import/ocr-status'),
+  // Accountant automation Phase 3: Tally + e-commerce settlement
+  tallyExportUrl: (companyId: number, kind: 'masters' | 'vouchers' | 'both') =>
+    `/api/tally/export?companyId=${companyId}&kind=${kind}`,
+  parseTallyImport: (company_id: number, data_base64?: string, xml_text?: string) =>
+    request<TallyImportParseResult>('/api/tally/import/parse', {
+      method: 'POST',
+      body: JSON.stringify({ company_id, data_base64, xml_text }),
+    }),
+  postTallyImport: (
+    company_id: number,
+    ledgers: TallyLedgerDraft[],
+    stock_items: TallyStockItemDraft[],
+    vouchers: TallyVoucherDraft[],
+  ) =>
+    request<{ parties_created: number; items_created: number; invoices_posted: number; payments_posted: number; skipped: string[] }>(
+      '/api/tally/import/post',
+      { method: 'POST', body: JSON.stringify({ company_id, ledgers, stock_items, vouchers }) },
+    ),
+  parseSettlement: (data: {
+    company_id: number;
+    marketplace: string;
+    file_name: string;
+    data_base64: string;
+    mapping?: Record<string, string>;
+    save_mapping?: boolean;
+    amounts_include_tax?: boolean;
+  }) => request<SettlementParseResult>('/api/ecommerce/parse', { method: 'POST', body: JSON.stringify(data) }),
+  postSettlement: (company_id: number, marketplace: string, rows: SettlementRow[]) =>
+    request<{ posted: number; fee_expenses: number; skipped: string[] }>('/api/ecommerce/post', {
+      method: 'POST',
+      body: JSON.stringify({ company_id, marketplace, rows }),
+    }),
+  // Accountant automation Phase 4: CA practice tools
+  getClientDashboard: (period: string) =>
+    request<{ period: string; today: string; rows: ClientDashboardRow[] }>(`/api/ca/dashboard?period=${period}`),
+  getDueDates: (companyId: number) =>
+    request<{
+      settings: { registration_type: string; gst_filing_frequency: string; tds_enabled: boolean; advance_tax_applicable: boolean };
+      due_dates: DueDateEvent[];
+      note: string;
+    }>(`/api/ca/due-dates?companyId=${companyId}&months=4`),
+  updateCaCompanySettings: (data: {
+    company_id: number;
+    gst_filing_frequency?: string;
+    tds_enabled?: boolean;
+    advance_tax_applicable?: boolean;
+  }) => request<{ ok: boolean }>('/api/ca/company-settings', { method: 'PUT', body: JSON.stringify(data) }),
+  getChecklist: (companyId: number, period: string) =>
+    request<{ items: ChecklistItem[]; period_label: string }>(`/api/ca/checklist?companyId=${companyId}&period=${period}`),
+  updateChecklist: (company_id: number, period: string, items: ChecklistItem[]) =>
+    request<{ items: ChecklistItem[] }>('/api/ca/checklist', {
+      method: 'PUT',
+      body: JSON.stringify({ company_id, period, items }),
+    }),
+  getDocRequestTemplate: (companyId: number, period: string) =>
+    request<{ pending: string[]; text: string; note: string }>(
+      `/api/ca/doc-request-template?companyId=${companyId}&period=${period}`,
+    ),
+  getGstrValidation: (companyId: number, period: string) =>
+    request<{ issues: GstrCheckIssue[]; summary: { fail: number; warn: number; checked: number }; score: number }>(
+      `/api/ca/gstr-validation?companyId=${companyId}&period=${period}`,
+    ),
+  getNotices: (companyId: number) => request<NoticeRecord[]>(`/api/ca/notices?companyId=${companyId}`),
+  createNotice: (data: Partial<NoticeRecord> & { company_id: number }) =>
+    request<NoticeRecord>('/api/ca/notices', { method: 'POST', body: JSON.stringify(data) }),
+  updateNotice: (id: number, data: Partial<NoticeRecord> & { company_id: number }) =>
+    request<NoticeRecord>(`/api/ca/notices/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+  deleteNotice: (id: number, companyId: number) =>
+    request<{ ok: boolean }>(`/api/ca/notices/${id}?companyId=${companyId}`, { method: 'DELETE' }),
+  // Accountant automation Phase 5: smart checks
+  parseTdsSheet: (data: {
+    company_id: number;
+    file_name: string;
+    data_base64: string;
+    mapping?: Record<string, string>;
+    save_mapping?: boolean;
+  }) => request<TdsParseResult>('/api/smart-checks/tds-parse', { method: 'POST', body: JSON.stringify(data) }),
+  postTdsCredits: (company_id: number, fy: string, source: string, credits: TdsCredit[]) =>
+    request<{ saved: number; skipped: number }>('/api/smart-checks/tds-post', {
+      method: 'POST',
+      body: JSON.stringify({ company_id, fy, source, credits }),
+    }),
+  getTdsMatch: (companyId: number, fy: string) =>
+    request<TdsMatchResult>(`/api/smart-checks/tds-match?companyId=${companyId}&fy=${encodeURIComponent(fy)}`),
+  getSmartChecks: (companyId: number, period: string) =>
+    request<SmartChecksResult>(`/api/smart-checks?companyId=${companyId}&period=${period}`),
   askTaxAssistant: (company_id: number, period: string, question: string) =>
     request<{ answer: string; health_score: number }>('/api/ca/tax-assistant', {
       method: 'POST',
@@ -403,9 +570,15 @@ declare global {
 
 export type CurrencyCode = 'INR' | 'USD' | 'AED';
 let activeCurrency: CurrencyCode = 'INR';
+let activeCompanyId: number | null = null;
 
 export function setDisplayCurrency(currency: CurrencyCode) {
   activeCurrency = currency;
+}
+
+/** Decimals preference is per-company; App sets this on company switch. */
+export function setPrefsCompanyId(companyId: number | null) {
+  activeCompanyId = companyId;
 }
 
 function getCurrencyRate(code: CurrencyCode): number {
@@ -421,8 +594,11 @@ export function formatINR(amount: number): string {
   const converted = (amount || 0) * getCurrencyRate(activeCurrency);
   let decimals = 2;
   if (typeof window !== 'undefined') {
-    const rawDec = Number(localStorage.getItem('vyparcraft_decimals'));
-    if (localStorage.getItem('vyparcraft_decimals') !== null && Number.isFinite(rawDec)) {
+    // Per-company decimals first, legacy global key only as fallback.
+    const scoped = activeCompanyId ? localStorage.getItem(`vyparcraft_decimals_${activeCompanyId}`) : null;
+    const raw = scoped ?? localStorage.getItem('vyparcraft_decimals');
+    const rawDec = Number(raw);
+    if (raw !== null && Number.isFinite(rawDec)) {
       decimals = Math.min(4, Math.max(0, Math.round(rawDec)));
     }
   }

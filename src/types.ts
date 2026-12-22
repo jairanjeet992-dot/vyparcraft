@@ -26,6 +26,8 @@ export interface Company {
   cess_enabled?: number | boolean;
   stop_negative_stock?: number | boolean;
   audit_logging_enabled?: number | boolean;
+  gst_filing_frequency?: string;
+  advance_tax_applicable?: number | boolean;
   fy_start: string;
   books_locked_until?: string;
   address: string;
@@ -361,6 +363,110 @@ export interface BankStatementEntry {
   target_type: 'expense' | 'payment_in' | 'payment_out';
 }
 
+// --- Bank Statement Import (generic multi-format) ---
+export type BankColumnRole =
+  | 'date'
+  | 'value_date'
+  | 'narration'
+  | 'debit'
+  | 'credit'
+  | 'amount'
+  | 'drcr'
+  | 'balance'
+  | 'ref'
+  | 'ignore';
+
+/** Column index (as string key, JSON-safe) -> role chosen/auto-detected for that column. */
+export type BankColumnMapping = Record<string, BankColumnRole>;
+
+export type BankLedgerTarget = 'payment_in' | 'payment_out' | 'expense' | 'income' | 'contra' | 'suspense';
+export type BankSuggestionConfidence = 'sure' | 'maybe' | 'unknown';
+
+export interface BankImportRow {
+  row_no: number;
+  date: string; // YYYY-MM-DD
+  narration: string;
+  party_name: string;
+  vpa: string;
+  gstin: string;
+  cheque_no: string;
+  ref_no: string;
+  mode: string; // UPI / NEFT / IMPS / RTGS / CHEQUE / CASH / CARD / OTHER
+  debit: number;
+  credit: number;
+  balance: number | null;
+  suggested_ledger: string;
+  target_type: BankLedgerTarget;
+  party_id: number | null;
+  confidence: BankSuggestionConfidence;
+  suggestion_reason: string;
+  duplicate_of: number | null;
+  already_in_books: string | null;
+  balance_ok: boolean | null;
+  direction_uncertain: boolean;
+  selected: boolean;
+  posted_ref?: string;
+}
+
+export interface BankImportSummary {
+  row_count: number;
+  total_debit: number;
+  total_credit: number;
+  opening_balance: number | null;
+  closing_balance: number | null;
+  stated_closing_balance: number | null;
+  balance_diff: number | null;
+  balance_ok: boolean;
+  period_from: string;
+  period_to: string;
+}
+
+export interface BankImportParseResult {
+  session_id: number | null;
+  source_type: 'csv' | 'excel' | 'pdf' | 'text';
+  file_name: string;
+  bank_name: string;
+  needs_mapping: boolean;
+  mapping_source: 'saved' | 'auto' | 'user' | 'none';
+  headers: string[];
+  sample_rows: string[][];
+  mapping: BankColumnMapping;
+  rows: BankImportRow[];
+  summary: BankImportSummary | null;
+  warnings: string[];
+  reimport_warning: { session_id: number; file_name: string; created_at: string; status: string } | null;
+}
+
+export interface BankImportSession {
+  id: number;
+  company_id: number;
+  bank_account_id: number | null;
+  bank_name: string;
+  file_name: string;
+  source_type: string;
+  period_from: string;
+  period_to: string;
+  opening_balance: number | null;
+  closing_balance: number | null;
+  total_debit: number;
+  total_credit: number;
+  row_count: number;
+  posted_count: number;
+  skipped_count: number;
+  status: 'review' | 'posted';
+  created_at: string;
+  posted_at: string | null;
+  payload?: { rows: BankImportRow[]; summary: BankImportSummary | null; warnings: string[] };
+}
+
+export interface BankImportPostResult {
+  posted: number;
+  skipped: number;
+  bank_balance_after: number | null;
+  statement_closing_balance: number | null;
+  balance_difference: number | null;
+}
+
 export interface Party {
   id: number;
   company_id: number;
@@ -594,4 +700,274 @@ export interface RecurringInvoice {
   last_run_date: string;
   active: number;
   created_at: string;
+}
+
+// --- Accountant automation Phase 2-5 (bill import, Tally, CA practice, smart checks) ---
+export interface RegisterBillLine {
+  item_name: string;
+  hsn_sac: string;
+  qty: number;
+  rate: number;
+  discount_pct: number;
+  gst_rate: number;
+  taxable_value: number;
+}
+
+export interface RegisterBill {
+  row_no: number;
+  invoice_no: string;
+  invoice_date: string;
+  doc_type: 'sale' | 'purchase';
+  party_name: string;
+  party_gstin: string;
+  place_of_supply: string;
+  lines: RegisterBillLine[];
+  taxable_total: number;
+  cgst: number;
+  sgst: number;
+  igst: number;
+  stated_total: number | null;
+  grand_total: number;
+  warnings: string[];
+  duplicate: string | null;
+  two_b_hint: 'in_2b' | 'not_in_2b' | 'na';
+  selected: boolean;
+}
+
+export interface BillImportParseResult {
+  needs_mapping: boolean;
+  mapping_source: string;
+  headers: string[];
+  sample_rows: string[][];
+  mapping: Record<string, string>;
+  missing?: string[];
+  bills: RegisterBill[];
+  summary?: { bill_count: number; duplicate_count: number; warning_count: number; total_value: number };
+  warnings: string[];
+}
+
+export interface BillDocumentResult {
+  status: 'extracted' | 'needs_ocr';
+  engine: string;
+  message: string;
+  ocr: { photo_ocr_available: boolean; engine: string; message: string };
+  bill: OcrParsedBill | null;
+}
+
+export interface EinvoiceQrResult {
+  seller_gstin: string;
+  buyer_gstin: string;
+  doc_no: string;
+  doc_type: string;
+  doc_date: string;
+  total_value: number;
+  item_count: number;
+  main_hsn: string;
+  irn: string;
+  irn_date: string;
+  signature_verified: boolean;
+  note: string;
+}
+
+export interface TallyLedgerDraft {
+  name: string;
+  parent: string;
+  gstin: string;
+  state_name: string;
+  opening_balance: number;
+  kind: 'customer' | 'supplier' | 'other';
+  selected: boolean;
+}
+
+export interface TallyStockItemDraft {
+  name: string;
+  parent: string;
+  unit: string;
+  hsn_sac: string;
+  gst_rate: number;
+  selected: boolean;
+}
+
+export interface TallyVoucherDraft {
+  voucher_type: string;
+  date: string;
+  number: string;
+  party_name: string;
+  narration: string;
+  kind: 'invoice' | 'payment' | 'unsupported';
+  doc_type: string;
+  payment_type: string;
+  taxable: number;
+  cgst: number;
+  sgst: number;
+  igst: number;
+  total: number;
+  lines: Array<{ item_name: string; qty: number; rate: number; taxable_value: number }>;
+  warnings: string[];
+  duplicate: string | null;
+  selected: boolean;
+}
+
+export interface TallyImportParseResult {
+  ledgers: TallyLedgerDraft[];
+  stock_items: TallyStockItemDraft[];
+  vouchers: TallyVoucherDraft[];
+  summary: { ledgers: number; stock_items: number; vouchers: number; unsupported: number; duplicates: number };
+}
+
+export interface SettlementRow {
+  row_no: number;
+  order_id: string;
+  date: string;
+  item_name: string;
+  hsn_sac: string;
+  qty: number;
+  taxable: number;
+  cgst: number;
+  sgst: number;
+  igst: number;
+  gst_rate: number;
+  total: number;
+  fees: number;
+  tcs: number;
+  tds: number;
+  net_payout: number | null;
+  place_of_supply: string;
+  buyer_gstin: string;
+  warnings: string[];
+  duplicate: string | null;
+  selected: boolean;
+}
+
+export interface SettlementParseResult {
+  needs_mapping: boolean;
+  mapping_source: string;
+  headers: string[];
+  sample_rows: string[][];
+  mapping: Record<string, string>;
+  missing?: string[];
+  rows: SettlementRow[];
+  summary?: {
+    row_count: number;
+    duplicate_count: number;
+    total_sales: number;
+    total_fees: number;
+    total_tcs: number;
+    total_tds: number;
+  };
+  warnings: string[];
+}
+
+export interface DueDateEvent {
+  type: string;
+  label: string;
+  period_label: string;
+  due_date: string;
+  days_left: number;
+  status: 'overdue' | 'due_soon' | 'upcoming';
+  detail: string;
+}
+
+export interface ClientDashboardRow {
+  company_id: number;
+  company_name: string;
+  gstin: string;
+  registration_type: string;
+  gst_filing_frequency: string;
+  period: string;
+  voucher_count: number;
+  net_gst_payable: number;
+  gstr1_status: string;
+  gstr3b_status: string;
+  recon2b_status: string;
+  docs_pending: string[];
+  open_notices: number;
+  overdue_notices: number;
+  next_due: DueDateEvent | null;
+  overdue_dues: DueDateEvent[];
+  pending_work: string[];
+}
+
+export interface ChecklistItem {
+  doc_key: string;
+  label: string;
+  status: 'received' | 'pending' | 'na';
+  note: string;
+}
+
+export interface GstrCheckIssue {
+  code: string;
+  severity: 'fail' | 'warn';
+  invoice_no: string;
+  detail: string;
+}
+
+export interface NoticeRecord {
+  id: number;
+  company_id: number;
+  notice_type: string;
+  reference_no: string;
+  section: string;
+  period: string;
+  issue_date: string;
+  due_date: string;
+  amount: number;
+  status: 'open' | 'replied' | 'hearing' | 'closed';
+  notes: string;
+  overdue?: boolean;
+}
+
+export interface TdsCredit {
+  id?: number;
+  row_no: number;
+  deductor_name: string;
+  deductor_tan: string;
+  section: string;
+  credit_date: string;
+  amount_paid: number;
+  tds_amount: number;
+  warnings: string[];
+  duplicate: string | null;
+  selected: boolean;
+}
+
+export interface TdsParseResult {
+  needs_mapping: boolean;
+  mapping_source: string;
+  headers: string[];
+  sample_rows: string[][];
+  mapping: Record<string, string>;
+  missing?: string[];
+  credits: TdsCredit[];
+  summary?: { credit_count: number; total_tds: number; duplicate_count: number };
+  warnings: string[];
+}
+
+export interface TdsMatchResult {
+  rows: Array<{ credit: TdsCredit; status: 'matched' | 'possible' | 'unmatched'; matched_ref: string; detail: string }>;
+  summary: { total_credits: number; total_tds: number; matched: number; possible: number; unmatched: number; unmatched_tds: number };
+}
+
+export interface SmartWarning {
+  code: string;
+  severity: 'warn' | 'info';
+  title: string;
+  detail: string;
+  date: string;
+  amount: number;
+}
+
+export interface MonthEndItem {
+  key: string;
+  label: string;
+  status: 'done' | 'pending' | 'warn';
+  detail: string;
+}
+
+export interface SmartChecksResult {
+  cash_warnings: SmartWarning[];
+  cheque_bounces: SmartWarning[];
+  withdrawal_warnings: SmartWarning[];
+  month_end: MonthEndItem[];
+  note: string;
 }

@@ -3,6 +3,7 @@ import { Barcode, Bell, BookOpen, Plus, Printer, Search, Trash2, X } from 'lucid
 import { api, formatINR } from '../api';
 import { BarcodeSvg } from './BarcodeQr';
 import { suggestGstRate } from '../utils/hsnRates';
+import { getCompanyNumPref } from '../utils/appPrefs';
 import type { Company, GstTreatment, Item, Party, PartyLedgerEntry, PartyType } from '../types';
 
 interface PartiesViewProps {
@@ -407,7 +408,7 @@ export function ItemsView({ company, items, searchQuery = '', quickAddSeq = 0, o
       purchase_price: Number(purchasePrice),
       gst_rate: Number(gstRate),
       stock_qty: Number(stockQty),
-      min_stock: Math.max(0, Number(localStorage.getItem('vyparcraft_item_low_stock') || 5)),
+      min_stock: Math.max(0, getCompanyNumPref('vyparcraft_item_low_stock', 5, company.id)),
     });
     setName('');
     setShowAdd(false);

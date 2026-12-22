@@ -94,6 +94,7 @@ export interface VyaparPrefs {
   showEwayBillField: boolean;
   noPostSavePreview: boolean;
   showDueDateTerms: boolean;
+  /** @deprecated Dead toggle removed from Settings UI; kept so old saved prefs still parse. */
   billingMode: 'full' | 'lite';
   docPrefixes: {
     sale: string;
@@ -230,11 +231,19 @@ export function setCompanyNumPref(baseKey: string, value: number, companyId?: nu
 
 export function getVyaparPrefs(companyId?: number | null): VyaparPrefs {
   try {
-    const raw =
-      localStorage.getItem(getVyaparPrefsKey(companyId)) ??
-      (companyId ? localStorage.getItem(VYAPAR_PREFS_KEY) : null);
+    const scopedRaw = localStorage.getItem(getVyaparPrefsKey(companyId));
+    // Legacy global prefs (pre per-company) are only a fallback for display
+    // preferences. They must never force tax features (TDS/TCS/RCM) on for a
+    // company that never enabled them.
+    const fromLegacy = scopedRaw === null && Boolean(companyId);
+    const raw = scopedRaw ?? (companyId ? localStorage.getItem(VYAPAR_PREFS_KEY) : null);
     if (!raw) return DEFAULT_VYAPAR_PREFS;
     const parsed = JSON.parse(raw) as Partial<VyaparPrefs>;
+    if (fromLegacy) {
+      parsed.enableTds = false;
+      parsed.enableTcs = false;
+      parsed.enableReverseCharge = false;
+    }
     return {
       ...DEFAULT_VYAPAR_PREFS,
       ...parsed,

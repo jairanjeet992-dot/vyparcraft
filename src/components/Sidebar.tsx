@@ -28,6 +28,7 @@ import type { Company } from '../types';
 export type NavTab =
   | 'dashboard'
   | 'ca_suite'
+  | 'accountant_tools'
   | 'tax_assistant'
   | 'billing'
   | 'estimates'
@@ -108,6 +109,7 @@ const NAV_ENTRIES: NavEntry[] = [
     icon: TrendingUp,
     children: [
       { id: 'ca_suite', label: 'CA Practice & Automation', icon: ShieldCheck },
+      { id: 'accountant_tools', label: 'Accountant Tools', icon: FileSpreadsheet },
       { id: 'tax_assistant', label: 'Smart Tax Assistant & ITR-4', icon: Bot },
       { id: 'payments', subTab: 'reminders', label: 'Service Reminders & Loyalty', icon: TrendingUp },
     ],

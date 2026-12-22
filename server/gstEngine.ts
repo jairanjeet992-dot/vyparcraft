@@ -44,6 +44,11 @@ export function isValidGstin(gstin: string): boolean {
   return /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/.test(gstin.trim().toUpperCase());
 }
 
+/** IRN from the IRP portal is a 64-character SHA-256 hex hash. */
+export function isValidIrn(irn: string): boolean {
+  return /^[0-9a-fA-F]{64}$/.test((irn || '').trim());
+}
+
 export interface ComputedLine {
   item_id: number | null;
   item_name: string;
@@ -90,9 +95,11 @@ export function computeInvoiceTax(
 ): ComputedInvoiceTotals {
   const isInterstate = companyStateCode !== placeOfSupplyCode;
   const isUtgst = isUtgstSupply(companyStateCode, placeOfSupplyCode);
+  // Outward documents (sale / credit note / debit note) never charge GST for
+  // composition or unregistered companies. Purchases keep the supplier's GST
+  // as recorded on their bill.
   const chargeZeroGst =
-    (taxRegime === 'composition' || taxRegime === 'unregistered') &&
-    (docType === 'sale' || docType === 'credit_note');
+    (taxRegime === 'composition' || taxRegime === 'unregistered') && docType !== 'purchase';
   const cessEnabled = options?.cessEnabled !== false;
 
   let subtotal = 0;
@@ -248,6 +255,17 @@ export function buildEInvoiceJson(
     errors.push('Invoice has no line items.');
   }
 
+  // PIN is mandatory in the IRP schema for both seller and buyer — never
+  // export JSON the portal will reject.
+  const sellerPin = extractPin(company.address || '');
+  const buyerPin = extractPin(party?.address || '');
+  if (!sellerPin) {
+    errors.push('Seller PIN code is missing. Add the 6-digit PIN code in your company address (Settings → Company) before exporting E-Invoice JSON.');
+  }
+  if (!buyerPin) {
+    errors.push(`Buyer PIN code is missing. Add the 6-digit PIN code in ${party?.name || 'the buyer'}'s address before exporting E-Invoice JSON.`);
+  }
+
   const turnover = Number(company.annual_turnover || 0);
   const minHsnDigits = turnover > 50000000 ? 6 : 4;
   for (const line of items) {
@@ -268,7 +286,8 @@ export function buildEInvoiceJson(
   const sumSgst = round2(items.reduce((s, l) => s + Number(l.sgst || 0), 0));
   const sumIgst = round2(items.reduce((s, l) => s + Number(l.igst || 0), 0));
   const sumCess = round2(items.reduce((s, l) => s + Number(l.cess || 0), 0));
-  const computedGrand = round2(sumTaxable + sumCgst + sumSgst + sumIgst + sumCess + Number(invoice.round_off || 0));
+  const otherCharges = round2(Number(invoice.additional_charges || 0));
+  const computedGrand = round2(sumTaxable + sumCgst + sumSgst + sumIgst + sumCess + otherCharges + Number(invoice.round_off || 0));
 
   if (Math.abs(sumTaxable - Number(invoice.subtotal || 0)) > 0.05) {
     errors.push(`Line taxable sum (₹${sumTaxable.toFixed(2)}) does not match invoice subtotal (₹${Number(invoice.subtotal || 0).toFixed(2)}).`);
@@ -295,8 +314,6 @@ export function buildEInvoiceJson(
   const supTyp = party?.gst_treatment === 'sez' || regType === 'sez' ? 'SEZWP' : 'B2B';
   const sellerState = (company.state_code || sellerGstin.slice(0, 2)).padStart(2, '0');
   const buyerState = (invoice.place_of_supply || party?.state_code || buyerGstin.slice(0, 2)).padStart(2, '0');
-  const sellerPin = extractPin(company.address || '');
-  const buyerPin = extractPin(party?.address || '');
 
   const json: Record<string, unknown> = {
     Version: '1.1',
@@ -317,7 +334,7 @@ export function buildEInvoiceJson(
       TrdNm: company.name,
       Addr1: (company.address || company.name).slice(0, 100),
       Loc: (company.state_name || 'India').slice(0, 50),
-      Pin: sellerPin || undefined,
+      Pin: sellerPin,
       Stcd: sellerState,
       Ph: company.phone || undefined,
       Em: company.email || undefined,
@@ -329,7 +346,7 @@ export function buildEInvoiceJson(
       Pos: buyerState,
       Addr1: (party?.address || party?.name || 'India').slice(0, 100),
       Loc: (party?.state_name || company.state_name || 'India').slice(0, 50),
-      Pin: buyerPin || undefined,
+      Pin: buyerPin,
       Stcd: buyerState,
       Ph: party?.phone || undefined,
       Em: party?.email || undefined,
@@ -364,7 +381,7 @@ export function buildEInvoiceJson(
       IgstVal: sumIgst,
       CesVal: sumCess,
       Discount: 0,
-      OthChrg: 0,
+      OthChrg: otherCharges,
       RndOffAmt: round2(Number(invoice.round_off || 0)),
       TotInvVal: round2(Number(invoice.grand_total || 0)),
     },

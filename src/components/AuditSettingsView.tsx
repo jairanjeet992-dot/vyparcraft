@@ -777,21 +777,6 @@ export function SettingsView({ company, states, users, onRefresh, onSelectCompan
                     <span>{opt.label}</span>
                   </label>
                 ))}
-                <h4 className="font-bold text-slate-900 border-b pb-1.5 pt-3">Billing Type</h4>
-                <div className="flex gap-2">
-                  {(['full', 'lite'] as const).map((bm) => (
-                    <button
-                      key={bm}
-                      type="button"
-                      onClick={() => patchVPrefs({ billingMode: bm })}
-                      className={`px-3 py-1.5 rounded-lg border font-semibold cursor-pointer capitalize ${
-                        vPrefs.billingMode === bm ? 'bg-slate-900 text-white border-slate-900' : 'border-slate-200 text-slate-600'
-                      }`}
-                    >
-                      {bm} Sale
-                    </button>
-                  ))}
-                </div>
               </div>
 
               <div className="space-y-2.5">

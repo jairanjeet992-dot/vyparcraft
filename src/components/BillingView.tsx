@@ -9,6 +9,7 @@ import {
   buildSaleShareMessage,
   computePartyAdvanceCredit,
   formatNextInvoiceNo,
+  getCompanyBoolPref,
   getVyaparPrefs,
   type InvoiceLineExtra,
   type InvoiceMeta,
@@ -38,6 +39,19 @@ export function BillingView({ company, parties, items, invoices, payments = [], 
   });
   const [dateTo, setDateTo] = useState(() => new Date().toISOString().slice(0, 10));
   const [vPrefs, setVPrefs] = useState(() => getVyaparPrefs(company.id));
+  // Master toggles from Settings: party-fields master gates the extra party
+  // fields (default: on only if a field was already enabled, so existing
+  // setups keep working); batch master gates batch/expiry/mfg/serial columns.
+  const partyFieldsMasterOn = getCompanyBoolPref(
+    'vyparcraft_party_fields',
+    vPrefs.additionalPartyFields.some((f) => f.enabled),
+    company.id,
+  );
+  const batchMasterOn = getCompanyBoolPref('vyparcraft_item_batch', true, company.id);
+  const showBatchCol = batchMasterOn && vPrefs.showBatchCol;
+  const showMfgDateCol = batchMasterOn && vPrefs.showMfgDateCol;
+  const showExpDateCol = batchMasterOn && vPrefs.showExpDateCol;
+  const showSerialCol = batchMasterOn && vPrefs.showSerialCol;
   const [complianceInvoice, setComplianceInvoice] = useState<{ invoice: Invoice; tab: 'json' | 'irn' | 'eway' } | null>(null);
   const [posMode, setPosMode] = useState(false);
   const [posSearch, setPosSearch] = useState('');
@@ -389,7 +403,7 @@ export function BillingView({ company, parties, items, invoices, payments = [], 
         ...(liveTotals.tdsAmount > 0 ? { tds_rate: tdsRate, tds_amount: liveTotals.tdsAmount } : {}),
         ...(vPrefs.txnWiseDiscount && txnDiscountPct > 0 ? { txn_discount_pct: txnDiscountPct } : {}),
         ...(vPrefs.txnWiseTax && txnTaxRate !== '' ? { txn_tax_pct: Number(txnTaxRate) } : {}),
-        extra_party_fields: vPrefs.additionalPartyFields
+        extra_party_fields: (partyFieldsMasterOn ? vPrefs.additionalPartyFields : [])
           .map((f, idx) => ({ label: f.label, value: (extraPartyVals[idx] || '').trim(), showInPrint: f.showInPrint }))
           .filter((f) => f.value),
         line_extras: lineExtras,
@@ -540,7 +554,7 @@ export function BillingView({ company, parties, items, invoices, payments = [], 
           <button
             type="button"
             onClick={() => {
-              const latest = getVyaparPrefs();
+              const latest = getVyaparPrefs(company.id);
               setVPrefs(latest);
               const targetDoc: DocType = docTypeFilter === 'all' ? 'sale' : docTypeFilter;
               setDocType(targetDoc);
@@ -1020,7 +1034,7 @@ export function BillingView({ company, parties, items, invoices, payments = [], 
             vPrefs.showEwayBillField ||
             vPrefs.showDueDateTerms ||
             vPrefs.enableReverseCharge ||
-            vPrefs.additionalPartyFields.some((f) => f.enabled)) && (
+            (partyFieldsMasterOn && vPrefs.additionalPartyFields.some((f) => f.enabled))) && (
             <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
               {vPrefs.showBillingName && (
                 <div>
@@ -1088,7 +1102,7 @@ export function BillingView({ company, parties, items, invoices, payments = [], 
                   />
                 </div>
               )}
-              {vPrefs.additionalPartyFields.map((fld, idx) =>
+              {partyFieldsMasterOn && vPrefs.additionalPartyFields.map((fld, idx) =>
                 fld.enabled ? (
                   <div key={idx}>
                     <label className="block font-medium text-slate-600 mb-1">{fld.label}</label>
@@ -1148,10 +1162,10 @@ export function BillingView({ company, parties, items, invoices, payments = [], 
                     <th className="px-3 py-2 text-left">Item</th>
                     {vPrefs.enableGst && vPrefs.enableHsn && <th className="px-3 py-2 text-left">HSN/SAC</th>}
                     {vPrefs.showItemDescCol && <th className="px-3 py-2 text-left">Description</th>}
-                    {vPrefs.showBatchCol && <th className="px-2 py-2 text-left">Batch No.</th>}
-                    {vPrefs.showMfgDateCol && <th className="px-2 py-2 text-left">Mfg Date</th>}
-                    {vPrefs.showExpDateCol && <th className="px-2 py-2 text-left">Exp Date</th>}
-                    {vPrefs.showSerialCol && <th className="px-2 py-2 text-left">Serial/IMEI</th>}
+                    {showBatchCol && <th className="px-2 py-2 text-left">Batch No.</th>}
+                    {showMfgDateCol && <th className="px-2 py-2 text-left">Mfg Date</th>}
+                    {showExpDateCol && <th className="px-2 py-2 text-left">Exp Date</th>}
+                    {showSerialCol && <th className="px-2 py-2 text-left">Serial/IMEI</th>}
                     {vPrefs.showMrpCol && <th className="px-2 py-2 text-right">MRP</th>}
                     <th className="px-3 py-2 text-right">Qty</th>
                     {vPrefs.showFreeQty && <th className="px-2 py-2 text-right">Free Qty</th>}
@@ -1232,22 +1246,22 @@ export function BillingView({ company, parties, items, invoices, payments = [], 
                             />
                           </td>
                         )}
-                        {vPrefs.showBatchCol && (
+                        {showBatchCol && (
                           <td className="p-2">
                             <input value={ex.batch || ''} onChange={(e) => setExtra({ batch: e.target.value })} placeholder="Batch" className="w-20 border border-slate-200 rounded px-2 py-1 text-xs" />
                           </td>
                         )}
-                        {vPrefs.showMfgDateCol && (
+                        {showMfgDateCol && (
                           <td className="p-2">
                             <input type="date" value={ex.mfg || ''} onChange={(e) => setExtra({ mfg: e.target.value })} className="border border-slate-200 rounded px-1.5 py-1 text-xs" />
                           </td>
                         )}
-                        {vPrefs.showExpDateCol && (
+                        {showExpDateCol && (
                           <td className="p-2">
                             <input type="date" value={ex.exp || ''} onChange={(e) => setExtra({ exp: e.target.value })} className="border border-slate-200 rounded px-1.5 py-1 text-xs" />
                           </td>
                         )}
-                        {vPrefs.showSerialCol && (
+                        {showSerialCol && (
                           <td className="p-2">
                             <input value={ex.serial || ''} onChange={(e) => setExtra({ serial: e.target.value })} placeholder="IMEI/SN" className="w-24 border border-slate-200 rounded px-2 py-1 text-xs" />
                           </td>
@@ -1384,10 +1398,10 @@ export function BillingView({ company, parties, items, invoices, payments = [], 
                       </td>
                       {vPrefs.enableGst && vPrefs.enableHsn && <td className="px-3 py-2"></td>}
                       {vPrefs.showItemDescCol && <td className="px-3 py-2"></td>}
-                      {vPrefs.showBatchCol && <td className="px-2 py-2"></td>}
-                      {vPrefs.showMfgDateCol && <td className="px-2 py-2"></td>}
-                      {vPrefs.showExpDateCol && <td className="px-2 py-2"></td>}
-                      {vPrefs.showSerialCol && <td className="px-2 py-2"></td>}
+                      {showBatchCol && <td className="px-2 py-2"></td>}
+                      {showMfgDateCol && <td className="px-2 py-2"></td>}
+                      {showExpDateCol && <td className="px-2 py-2"></td>}
+                      {showSerialCol && <td className="px-2 py-2"></td>}
                       {vPrefs.showMrpCol && <td className="px-2 py-2"></td>}
                       <td className="px-3 py-2 text-right">{liveTotals.totalQty}</td>
                       {vPrefs.showFreeQty && <td className="px-2 py-2 text-right">{liveTotals.freeQtyTotal}</td>}

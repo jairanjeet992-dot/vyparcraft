@@ -61,6 +61,7 @@ describe('VyparCraft Full Feature E2E Suite', () => {
       state_code: '27',
       state_name: 'Maharashtra',
       phone: '9999900000',
+      address: 'Andheri West, Mumbai 400053',
     });
     assert.equal(partyRes.status, 201);
 
@@ -554,5 +555,165 @@ describe('VyparCraft Full Feature E2E Suite', () => {
     });
     const afterTrails = await apiJson<Array<{ id: number }>>(`/audit-trails?companyId=${unregCo.data.id}`);
     assert.equal(afterTrails.data.length, beforeTrails.data.length);
+  });
+
+  it('settings bugfixes: no GST leak on estimate-convert/bulk/recurring/debit-note, IRN lock, negative stock on all paths', async () => {
+    // --- Unregistered company: every outward path must charge 0 GST ---
+    const unreg = await apiJson<{ id: number }>('/companies', 'POST', {
+      name: 'Unreg Leak Test',
+      state_code: '29',
+      registration_type: 'unregistered',
+    });
+    assert.equal(unreg.status, 201);
+    const uid = unreg.data.id;
+    const uParty = await apiJson<{ id: number }>('/parties', 'POST', {
+      company_id: uid, name: 'Walk-in Buyer', type: 'customer', state_code: '29',
+    });
+    const uItem = await apiJson<{ id: number }>('/items', 'POST', {
+      company_id: uid, name: 'Soap Bar', hsn_sac: '3401', sale_price: 100, purchase_price: 60, gst_rate: 18, stock_qty: 10,
+    });
+
+    // Estimate -> convert
+    const est = await apiJson<{ id: number }>('/estimates', 'POST', {
+      company_id: uid, quote_no: 'EST-LEAK-1', doc_kind: 'estimate', quote_date: '2026-12-15',
+      party_id: uParty.data.id, place_of_supply: '29',
+      items: [{ item_id: uItem.data.id, item_name: 'Soap Bar', hsn_sac: '3401', qty: 2, rate: 100, discount_pct: 0, gst_rate: 18, cess_rate: 0 }],
+    });
+    assert.equal(est.status, 201);
+    const converted = await apiJson<{ invoice_id: number }>(`/estimates/${est.data.id}/convert`, 'POST');
+    assert.equal(converted.status, 200);
+    const convInv = await apiJson<Array<{ id: number; cgst_total: number; sgst_total: number; igst_total: number; grand_total: number }>>(
+      `/invoices?companyId=${uid}`,
+    );
+    const convRow = convInv.data.find((i) => i.id === converted.data.invoice_id);
+    assert.ok(convRow);
+    assert.equal(convRow.cgst_total + convRow.sgst_total + convRow.igst_total, 0, 'estimate-convert leaked GST');
+    assert.equal(convRow.grand_total, 200);
+
+    // Estimate convert oversell blocked by negative-stock guard (stock now 8)
+    const estBig = await apiJson<{ id: number }>('/estimates', 'POST', {
+      company_id: uid, quote_no: 'EST-LEAK-2', doc_kind: 'estimate', quote_date: '2026-12-15',
+      party_id: uParty.data.id, place_of_supply: '29',
+      items: [{ item_id: uItem.data.id, item_name: 'Soap Bar', hsn_sac: '3401', qty: 50, rate: 100, discount_pct: 0, gst_rate: 18, cess_rate: 0 }],
+    });
+    const convBig = await apiJson<{ error: string }>(`/estimates/${estBig.data.id}/convert`, 'POST');
+    assert.equal(convBig.status, 400);
+    assert.match(convBig.data.error, /Insufficient stock/i);
+
+    // Bulk CSV import (sale)
+    const bulk = await apiJson<{ imported: number }>('/ca/bulk-import-invoices', 'POST', {
+      company_id: uid,
+      csv: 'invoice_no,date,doc_type,party,gstin,pos,item,hsn,qty,rate,gst\nBULK-LEAK-1,2026-12-15,sale,Bulk Buyer,,29,Soap Bar,3401,1,100,18',
+    });
+    assert.equal(bulk.status, 200);
+    assert.equal(bulk.data.imported, 1);
+    const afterBulk = await apiJson<Array<{ invoice_no: string; cgst_total: number; sgst_total: number; igst_total: number; grand_total: number }>>(
+      `/invoices?companyId=${uid}`,
+    );
+    const bulkRow = afterBulk.data.find((i) => i.invoice_no === 'BULK-LEAK-1');
+    assert.ok(bulkRow);
+    assert.equal(bulkRow.cgst_total + bulkRow.sgst_total + bulkRow.igst_total, 0, 'bulk import leaked GST');
+    assert.equal(bulkRow.grand_total, 100);
+
+    // Recurring generate + oversell guard
+    const rec = await apiJson<{ id: number }>('/recurring', 'POST', {
+      company_id: uid, title: 'Monthly Soap', party_id: uParty.data.id, item_id: uItem.data.id, qty: 1, frequency: 'monthly', next_run_date: '2026-12-15',
+    });
+    assert.equal(rec.status, 201);
+    const recGen = await apiJson<{ invoice: { cgst_total: number; sgst_total: number; igst_total: number; grand_total: number } }>(
+      `/recurring/${rec.data.id}/generate`, 'POST',
+    );
+    assert.equal(recGen.status, 201);
+    assert.equal(recGen.data.invoice.cgst_total + recGen.data.invoice.sgst_total + recGen.data.invoice.igst_total, 0, 'recurring leaked GST');
+    assert.equal(recGen.data.invoice.grand_total, 100);
+
+    const recBig = await apiJson<{ id: number }>('/recurring', 'POST', {
+      company_id: uid, title: 'Too Much Soap', party_id: uParty.data.id, item_id: uItem.data.id, qty: 999, frequency: 'monthly', next_run_date: '2026-12-15',
+    });
+    const recBigGen = await apiJson<{ error: string }>(`/recurring/${recBig.data.id}/generate`, 'POST');
+    assert.equal(recBigGen.status, 400);
+    assert.match(recBigGen.data.error, /Insufficient stock/i);
+
+    // Debit note (outward) for unregistered + composition: 0 GST
+    const dn = await apiJson<{ cgst_total: number; sgst_total: number; grand_total: number }>('/invoices', 'POST', {
+      company_id: uid, invoice_no: 'DN-LEAK-1', doc_type: 'debit_note', invoice_date: '2026-12-15',
+      party_id: uParty.data.id, place_of_supply: '29', status: 'posted',
+      items: [{ item_name: 'Extra Charge', hsn_sac: '3401', qty: 1, rate: 500, discount_pct: 0, gst_rate: 18, cess_rate: 0 }],
+    });
+    assert.equal(dn.status, 201);
+    assert.equal(dn.data.cgst_total + dn.data.sgst_total, 0, 'debit note leaked GST');
+    assert.equal(dn.data.grand_total, 500);
+
+    // --- IRN lock: manual IRN validation, duplicate check, cancel reject ---
+    const reg = await apiJson<{ id: number }>('/companies', 'POST', {
+      name: 'IRN Lock Co', gstin: '29AABCI1234F1Z5', state_code: '29', registration_type: 'regular',
+      einvoice_enabled: true, address: 'Bengaluru 560001',
+    });
+    assert.equal(reg.status, 201);
+    const rid = reg.data.id;
+    const rParty = await apiJson<{ id: number }>('/parties', 'POST', {
+      company_id: rid, name: 'B2B Buyer', type: 'customer', gstin: '27AABCB1234K1Z5',
+      gst_treatment: 'registered', state_code: '27', address: 'Mumbai 400001',
+    });
+    const mkInv = async (no: string) =>
+      apiJson<{ id: number }>('/invoices', 'POST', {
+        company_id: rid, invoice_no: no, doc_type: 'sale', invoice_date: '2026-12-15',
+        party_id: rParty.data.id, place_of_supply: '27', status: 'posted',
+        items: [{ item_name: 'Service', hsn_sac: '998314', qty: 1, rate: 1000, discount_pct: 0, gst_rate: 18, cess_rate: 0 }],
+      });
+    const inv1 = await mkInv('IRN-1');
+    const inv2 = await mkInv('IRN-2');
+    assert.equal(inv1.status, 201);
+
+    const shortIrn = await apiJson<{ error: string }>(`/invoices/${inv1.data.id}/einvoice-manual`, 'POST', {
+      irn: 'abc123', ack_no: 'ACK1',
+    });
+    assert.equal(shortIrn.status, 400);
+    assert.match(shortIrn.data.error, /64-character/i);
+
+    const goodIrn = '0123456789abcdef'.repeat(4);
+    const savedIrn = await apiJson<{ irn: string }>(`/invoices/${inv1.data.id}/einvoice-manual`, 'POST', {
+      irn: goodIrn, ack_no: 'ACK1', ack_date: '2026-12-15',
+    });
+    assert.equal(savedIrn.status, 200);
+    assert.equal(savedIrn.data.irn, goodIrn);
+
+    const dupIrn = await apiJson<{ error: string }>(`/invoices/${inv2.data.id}/einvoice-manual`, 'POST', {
+      irn: goodIrn.toUpperCase(), ack_no: 'ACK2',
+    });
+    assert.equal(dupIrn.status, 409);
+    assert.match(dupIrn.data.error, /already saved/i);
+
+    const cancelIrn = await apiJson<{ error: string }>(`/invoices/${inv1.data.id}/cancel`, 'POST');
+    assert.equal(cancelIrn.status, 409);
+    assert.match(cancelIrn.data.error, /locked after IRN/i);
+
+    // Non-IRN invoice still cancels fine.
+    const cancelOk = await apiJson<{ ok: boolean }>(`/invoices/${inv2.data.id}/cancel`, 'POST');
+    assert.equal(cancelOk.status, 200);
+
+    // --- Purchase return (convert-return) negative-stock guard ---
+    const pItem = await apiJson<{ id: number }>('/items', 'POST', {
+      company_id: rid, name: 'Return Widget', hsn_sac: '8471', sale_price: 200, purchase_price: 100, gst_rate: 18, stock_qty: 0,
+    });
+    const supplier = await apiJson<{ id: number }>('/parties', 'POST', {
+      company_id: rid, name: 'Widget Supplier', type: 'supplier', gstin: '29AABCS9999F1Z5', gst_treatment: 'registered', state_code: '29',
+    });
+    const pur = await apiJson<{ id: number }>('/invoices', 'POST', {
+      company_id: rid, invoice_no: 'PUR-RET-1', doc_type: 'purchase', invoice_date: '2026-12-15',
+      party_id: supplier.data.id, place_of_supply: '29', status: 'posted',
+      items: [{ item_id: pItem.data.id, item_name: 'Return Widget', hsn_sac: '8471', qty: 5, rate: 100, discount_pct: 0, gst_rate: 18, cess_rate: 0 }],
+    });
+    assert.equal(pur.status, 201);
+    const saleAll = await apiJson<{ id: number }>('/invoices', 'POST', {
+      company_id: rid, invoice_no: 'SALE-RET-1', doc_type: 'sale', invoice_date: '2026-12-15',
+      party_id: rParty.data.id, place_of_supply: '29', status: 'posted',
+      items: [{ item_id: pItem.data.id, item_name: 'Return Widget', hsn_sac: '8471', qty: 5, rate: 200, discount_pct: 0, gst_rate: 18, cess_rate: 0 }],
+    });
+    assert.equal(saleAll.status, 201);
+    // Stock is now 0; returning the purchase would drive it negative.
+    const ret = await apiJson<{ error: string }>(`/invoices/${pur.data.id}/convert-return`, 'POST');
+    assert.equal(ret.status, 400);
+    assert.match(ret.data.error, /Insufficient stock/i);
   });
 });
