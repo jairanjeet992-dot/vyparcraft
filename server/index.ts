@@ -1360,8 +1360,62 @@ app.post('/api/gst-recon/email-test', async (req, res) => {
   }
 });
 
+const VENDOR_EMAIL_BATCH_SIZE = 10;
+const VENDOR_EMAIL_MIN_DELAY_MS = 3000;
+const VENDOR_EMAIL_MAX_DELAY_MS = 10000;
+
+export function sanitizeAttachmentGstin(gstin: string): string {
+  return String(gstin || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '') || 'vendor';
+}
+
+export function randomEmailDelayMs(
+  minMs = VENDOR_EMAIL_MIN_DELAY_MS,
+  maxMs = VENDOR_EMAIL_MAX_DELAY_MS,
+): number {
+  return minMs + Math.floor(Math.random() * (maxMs - minMs + 1));
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export async function sendVendorEmailsInBatches<T>(
+  items: T[],
+  sendOne: (item: T) => Promise<{ ok: boolean; attempted: boolean }>,
+  opts: {
+    batchSize?: number;
+    minDelayMs?: number;
+    maxDelayMs?: number;
+    delayFn?: (ms: number) => Promise<void>;
+    shouldWait?: (item: T) => boolean;
+  } = {},
+): Promise<{ batches: number }> {
+  const batchSize = Math.max(1, opts.batchSize ?? VENDOR_EMAIL_BATCH_SIZE);
+  const minDelayMs = opts.minDelayMs ?? VENDOR_EMAIL_MIN_DELAY_MS;
+  const maxDelayMs = opts.maxDelayMs ?? VENDOR_EMAIL_MAX_DELAY_MS;
+  const wait = opts.delayFn ?? sleep;
+
+  let batches = 0;
+  let attemptedAny = false;
+  for (let i = 0; i < items.length; i += batchSize) {
+    batches++;
+    const batch = items.slice(i, i + batchSize);
+    for (const item of batch) {
+      if (attemptedAny && (!opts.shouldWait || opts.shouldWait(item))) {
+        await wait(randomEmailDelayMs(minDelayMs, maxDelayMs));
+      }
+      const res = await sendOne(item);
+      if (res.attempted) attemptedAny = true;
+    }
+  }
+  return { batches };
+}
+
 app.post('/api/gst-recon/send-vendor-emails', async (req, res) => {
-  const { company_id, result, manual, period_from, period_to, source_type, vendors } = req.body as {
+  const { company_id, result, manual, period_from, period_to, source_type, vendors, batch_size } = req.body as {
     company_id: number;
     result: ReconResult;
     manual?: ManualOverrides;
@@ -1369,6 +1423,7 @@ app.post('/api/gst-recon/send-vendor-emails', async (req, res) => {
     period_to?: string;
     source_type?: string;
     vendors: Array<{ supplier_gstin: string; email: string }>;
+    batch_size?: number;
   };
   if (!result || !Array.isArray(result.rows) || !Array.isArray(vendors) || vendors.length === 0) {
     res.status(400).json({ error: 'A reconciliation result and at least one vendor are required' });
@@ -1389,40 +1444,59 @@ app.post('/api/gst-recon/send-vendor-emails', async (req, res) => {
   };
 
   const outcomes: Array<{ supplier_gstin: string; email: string; ok: boolean; error?: string }> = [];
-  for (const vendor of vendors) {
-    const gstin = (vendor.supplier_gstin || '').trim();
-    const email = (vendor.email || '').trim();
-    if (!isValidEmail(email)) {
-      outcomes.push({ supplier_gstin: gstin, email, ok: false, error: 'Invalid or missing email address' });
-      continue;
-    }
-    // Remember the address for next time, even if this send fails.
-    db.prepare(
-      `INSERT INTO vendor_emails (company_id, supplier_gstin, email, updated_at)
-       VALUES (?, ?, ?, datetime('now'))
-       ON CONFLICT(company_id, supplier_gstin) DO UPDATE SET email = excluded.email, updated_at = datetime('now')`,
-    ).run(company_id, gstin, email);
-    try {
-      const xlsx = await buildReconXlsx('vendor', result, meta, manual || {}, gstin);
-      await sendSmtpEmail(settings, {
-        to: email,
-        subject: vendorEmailSubject(gstin, meta),
-        text: vendorEmailBody(result, gstin, meta, manual || {}),
-        attachments: [{ filename: `gst-recon-${gstin}.xlsx`, content: xlsx, content_type: XLSX_MIME }],
-      });
-      outcomes.push({ supplier_gstin: gstin, email, ok: true });
-    } catch (e) {
-      outcomes.push({
-        supplier_gstin: gstin,
-        email,
-        ok: false,
-        error: e instanceof Error ? e.message : 'Send failed',
-      });
-    }
-  }
+  const safeBatchSize =
+    typeof batch_size === 'number' && Number.isInteger(batch_size) && batch_size >= 1 && batch_size <= 50
+      ? batch_size
+      : VENDOR_EMAIL_BATCH_SIZE;
+
+  const { batches } = await sendVendorEmailsInBatches(
+    vendors,
+    async (vendor) => {
+      const gstin = (vendor.supplier_gstin || '').trim();
+      const email = (vendor.email || '').trim();
+      if (!isValidEmail(email)) {
+        outcomes.push({ supplier_gstin: gstin, email, ok: false, error: 'Invalid or missing email address' });
+        return { ok: false, attempted: false };
+      }
+      // Remember the address for next time, even if this send fails.
+      db.prepare(
+        `INSERT INTO vendor_emails (company_id, supplier_gstin, email, updated_at)
+         VALUES (?, ?, ?, datetime('now'))
+         ON CONFLICT(company_id, supplier_gstin) DO UPDATE SET email = excluded.email, updated_at = datetime('now')`,
+      ).run(company_id, gstin, email);
+      const safeGstin = sanitizeAttachmentGstin(gstin);
+      try {
+        const xlsx = await buildReconXlsx('vendor', result, meta, manual || {}, gstin);
+        await sendSmtpEmail(settings, {
+          to: email,
+          subject: vendorEmailSubject(gstin, meta),
+          text: vendorEmailBody(result, gstin, meta, manual || {}),
+          attachments: [{ filename: `gst-recon-${safeGstin}.xlsx`, content: xlsx, content_type: XLSX_MIME }],
+        });
+        outcomes.push({ supplier_gstin: gstin, email, ok: true });
+        return { ok: true, attempted: true };
+      } catch (e) {
+        outcomes.push({
+          supplier_gstin: gstin,
+          email,
+          ok: false,
+          error: e instanceof Error ? e.message : 'Send failed',
+        });
+        return { ok: false, attempted: true };
+      }
+    },
+    { batchSize: safeBatchSize, shouldWait: (v) => isValidEmail((v.email || '').trim()) },
+  );
+
   const sent = outcomes.filter((o) => o.ok).length;
-  logAudit(company_id, 'CREATE', 'vendor_emails', company_id, `Sent ${sent}/${outcomes.length} vendor recon emails`);
-  res.json({ ok: sent > 0, sent, failed: outcomes.length - sent, outcomes });
+  logAudit(
+    company_id,
+    'CREATE',
+    'vendor_emails',
+    company_id,
+    `Sent ${sent}/${outcomes.length} vendor recon emails in ${batches} batch(es)`,
+  );
+  res.json({ ok: sent > 0, sent, failed: outcomes.length - sent, batches, outcomes });
 });
 
 // Tally XML Export

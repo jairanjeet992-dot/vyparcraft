@@ -554,6 +554,11 @@ interface PortalInv {
   [k: string]: unknown;
 }
 
+function signedPortalAmount(value: number, docType: ReconDocType): number {
+  if (docType !== 'credit_note') return value;
+  return value === 0 ? 0 : -Math.abs(value);
+}
+
 function portalInvToDoc(
   inv: PortalInv,
   ctin: string,
@@ -571,12 +576,12 @@ function portalInvToDoc(
     recipient_gstin: recipientGstin,
     invoice_no: String(inv.inum ?? inv.nt_num ?? inv.doc_num ?? ''),
     invoice_date: String(inv.idt ?? inv.nt_dt ?? inv.doc_dt ?? ''),
-    taxable_value: parseAmount(inv.txval),
-    cgst: parseAmount(inv.camt),
-    sgst: parseAmount(inv.samt),
-    igst: parseAmount(inv.iamt),
-    cess: parseAmount(inv.csamt),
-    total_value: parseAmount(inv.val),
+    taxable_value: signedPortalAmount(parseAmount(inv.txval), docType),
+    cgst: signedPortalAmount(parseAmount(inv.camt), docType),
+    sgst: signedPortalAmount(parseAmount(inv.samt), docType),
+    igst: signedPortalAmount(parseAmount(inv.iamt), docType),
+    cess: signedPortalAmount(parseAmount(inv.csamt), docType),
+    total_value: signedPortalAmount(parseAmount(inv.val), docType),
   });
 }
 
@@ -589,24 +594,25 @@ export function parsePortalJson(data: unknown, sourceFile: string): ReconDoc[] {
   if (Array.isArray(data)) {
     for (const item of data as Array<Record<string, unknown>>) {
       if (!item || typeof item !== 'object') continue;
-      const tax = parseAmount(item.tax ?? item.total_tax);
+      const docType = detectDocType(String(item.doc_type ?? item.type ?? item.invoice_no ?? ''));
+      const tax = signedPortalAmount(parseAmount(item.tax ?? item.total_tax), docType);
       docs.push(
         makeDoc({
           source: 'portal',
           source_file: sourceFile,
-          doc_type: detectDocType(String(item.doc_type ?? item.type ?? item.invoice_no ?? '')),
+          doc_type: docType,
           supplier_gstin: String(item.supplier_gstin ?? item.ctin ?? item.gstin ?? ''),
           supplier_name: String(item.supplier_name ?? item.name ?? ''),
           recipient_gstin: String(item.recipient_gstin ?? ''),
           invoice_no: String(item.invoice_no ?? item.inum ?? item.bill_no ?? ''),
           invoice_date: String(item.invoice_date ?? item.idt ?? item.date ?? ''),
-          taxable_value: parseAmount(item.taxable_value ?? item.txval),
-          cgst: parseAmount(item.cgst ?? item.camt),
-          sgst: parseAmount(item.sgst ?? item.samt),
-          igst: parseAmount(item.igst ?? item.iamt),
-          cess: parseAmount(item.cess ?? item.csamt),
+          taxable_value: signedPortalAmount(parseAmount(item.taxable_value ?? item.txval), docType),
+          cgst: signedPortalAmount(parseAmount(item.cgst ?? item.camt), docType),
+          sgst: signedPortalAmount(parseAmount(item.sgst ?? item.samt), docType),
+          igst: signedPortalAmount(parseAmount(item.igst ?? item.iamt), docType),
+          cess: signedPortalAmount(parseAmount(item.cess ?? item.csamt), docType),
           total_tax: tax,
-          total_value: parseAmount(item.total_value ?? item.val),
+          total_value: signedPortalAmount(parseAmount(item.total_value ?? item.val), docType),
         }),
       );
     }
@@ -842,10 +848,15 @@ export function summarizeRecon(
       .filter((r) => r.itc_availability === 'not_to_claim')
       .reduce((s, r) => s + (r.portal?.total_tax ?? r.books?.total_tax ?? r.gstr2a?.total_tax ?? 0), 0),
   );
+  const rowAtRiskTax = (r: ReconRow): number =>
+    r.status === 'amount_mismatch'
+      ? Math.abs(r.tax_diff)
+      : (r.portal?.total_tax ?? r.books?.total_tax ?? r.gstr2a?.total_tax ?? 0);
+
   const atRiskTax = round2(
     rows
       .filter((r) => r.status !== 'matched' && r.status !== 'minor_diff' && r.itc_availability !== 'not_to_claim')
-      .reduce((s, r) => s + (r.portal?.total_tax ?? r.books?.total_tax ?? r.gstr2a?.total_tax ?? 0), 0),
+      .reduce((s, r) => s + rowAtRiskTax(r), 0),
   );
 
   const cfRows = rows.filter((r) => r.is_carry_forward);
@@ -910,7 +921,7 @@ export function summarizeRecon(
     if (r.itc_availability === 'not_to_claim') {
       v.not_to_claim_tax = round2(v.not_to_claim_tax + rowTax);
     } else if (!isClean) {
-      v.at_risk_tax = round2(v.at_risk_tax + rowTax);
+      v.at_risk_tax = round2(v.at_risk_tax + rowAtRiskTax(r));
     }
     if (!v.supplier_name && doc.supplier_name) v.supplier_name = doc.supplier_name;
     vendorMap.set(key, v);
@@ -927,7 +938,7 @@ export function reconcile(portalDocs: ReconDoc[], bookDocs: ReconDoc[], opts: Re
   const ignoreAmt = opts.ignore_amount_diff !== false;
   const tol = ignoreAmt ? Math.max(0, opts.tolerance ?? 1) : 0;
   const ignoreDate = opts.ignore_date_diff === true;
-  const dateTolDays = ignoreDate ? Math.max(0, opts.date_tolerance_days ?? 0) : -1;
+  const dateTolDays = ignoreDate ? Math.max(0, opts.date_tolerance_days ?? 0) : 0;
   const cleanOpts = { clean: opts.clean_invoice_no !== false, stripFy: opts.strip_fy_suffix === true };
   const allowPan = opts.pan_level_match !== false;
   const allowSuggest = opts.suggest_matches !== false;
@@ -1071,7 +1082,7 @@ export function reconcile(portalDocs: ReconDoc[], bookDocs: ReconDoc[], opts: Re
         taxHeadDiff: true,
       };
     }
-    if (dateDiffers && !withinDateTol && ignoreDate) {
+    if (dateDiffers && !withinDateTol) {
       return {
         status: 'date_mismatch',
         reason: `Amounts match, invoice date differs by ${absDateDiff} day(s) (limit: ${dateTolDays})`,

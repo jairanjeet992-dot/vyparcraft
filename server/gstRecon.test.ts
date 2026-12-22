@@ -358,4 +358,84 @@ describe('matching tiers', () => {
     assert.equal(res.summary.cf_pending, 1);
     assert.equal(res.rows.find((r) => r.portal?.invoice_no === 'CF-2')?.age_months, 3);
   });
+
+  it('stores portal JSON credit notes as negative and keeps debit notes positive', () => {
+    const data = {
+      data: {
+        gstin: '29AAAPL1234C1Z5',
+        docdata: {
+          cdnr: [
+            {
+              ctin: SUP,
+              trdnm: 'Acme',
+              nt: [
+                { nt_num: 'CN-10', nt_dt: '10-12-2026', ntty: 'C', val: 1180, txval: 1000, camt: 90, samt: 90 },
+                { nt_num: 'DN-10', nt_dt: '11-12-2026', ntty: 'D', val: 590, txval: 500, iamt: 90 },
+              ],
+            },
+          ],
+        },
+      },
+    };
+    const docs = parsePortalJson(data, '2b.json');
+    const cn = docs.find((d) => d.invoice_no === 'CN-10');
+    const dn = docs.find((d) => d.invoice_no === 'DN-10');
+    assert.ok(cn && dn);
+    assert.equal(cn.taxable_value, -1000);
+    assert.equal(cn.cgst, -90);
+    assert.equal(cn.sgst, -90);
+    assert.equal(cn.total_tax, -180);
+    assert.equal(cn.total_value, -1180);
+    assert.equal(dn.taxable_value, 500);
+    assert.equal(dn.igst, 90);
+    assert.equal(dn.total_tax, 90);
+    assert.equal(dn.total_value, 590);
+
+    // Matches negative credit note in books cleanly
+    const res = reconcile([cn], [books({ doc_type: 'credit_note', invoice_no: 'CN-10', invoice_date: '2026-12-10', taxable_value: -1000, cgst: -90, sgst: -90, total_value: -1180 })]);
+    assert.equal(res.summary.matched, 1);
+    assert.equal(res.summary.portal_tax, -180);
+
+    // Plain array JSON also negates credit notes and keeps debit notes positive
+    const arrDocs = parsePortalJson([
+      { doc_type: 'credit_note', supplier_gstin: SUP, invoice_no: 'CN-11', taxable_value: 200, igst: 36, total_value: 236 },
+      { doc_type: 'debit_note', supplier_gstin: SUP, invoice_no: 'DN-11', taxable_value: 200, igst: 36, total_value: 236 },
+    ], 'arr.json');
+    assert.equal(arrDocs[0].taxable_value, -200);
+    assert.equal(arrDocs[0].total_tax, -36);
+    assert.equal(arrDocs[1].taxable_value, 200);
+    assert.equal(arrDocs[1].total_tax, 36);
+  });
+
+  it('flags date_mismatch by default when ignore_date_diff is off and respects day limit when on', () => {
+    const p = portal({ invoice_no: 'DM-1', invoice_date: '2026-12-01', taxable_value: 1000, igst: 180 });
+    const b = books({ invoice_no: 'DM-1', invoice_date: '2026-12-04', taxable_value: 1000, igst: 180 });
+
+    const rOff = reconcile([p], [b]); // default ignore_date_diff = false
+    assert.equal(rOff.rows[0].status, 'date_mismatch');
+    assert.equal(rOff.rows[0].date_diff_days, -3);
+
+    const rWithin = reconcile([p], [b], { ignore_date_diff: true, date_tolerance_days: 5 });
+    assert.equal(rWithin.rows[0].status, 'minor_diff');
+
+    const rOutside = reconcile([p], [b], { ignore_date_diff: true, date_tolerance_days: 2 });
+    assert.equal(rOutside.rows[0].status, 'date_mismatch');
+  });
+
+  it('adds only tax difference (not full portal tax) to ITC at risk for amount_mismatch', () => {
+    const p = portal({ invoice_no: 'AM-1', invoice_date: '2026-12-05', taxable_value: 10000, igst: 1800 });
+    const b = books({ invoice_no: 'AM-1', invoice_date: '2026-12-05', taxable_value: 9000, igst: 1620 });
+    const res = reconcile([p], [b]);
+    assert.equal(res.rows[0].status, 'amount_mismatch');
+    assert.equal(res.rows[0].tax_diff, 180);
+    assert.equal(res.summary.at_risk_tax, 180);
+    assert.equal(res.vendors[0].at_risk_tax, 180);
+
+    // Works when books tax is higher than portal tax too (absolute diff)
+    const resNeg = reconcile([b], [p]);
+    assert.equal(resNeg.rows[0].status, 'amount_mismatch');
+    assert.equal(resNeg.rows[0].tax_diff, -180);
+    assert.equal(resNeg.summary.at_risk_tax, 180);
+    assert.equal(resNeg.vendors[0].at_risk_tax, 180);
+  });
 });

@@ -381,5 +381,43 @@ describe('VyparCraft Full Feature E2E Suite', () => {
     assert.equal(impRes.data.imported, 1);
     assert.equal(impRes.data.skipped, 1);
     assert.equal(impRes.data.vendor_emails['29AABCN5544K1Z7'], 'ap@acme.in');
+
+    // 11. Vendor email safety helpers (batching, 3-10s random delay, filename sanitization)
+    const { randomEmailDelayMs, sanitizeAttachmentGstin, sendVendorEmailsInBatches } = await import('./index.ts');
+    assert.equal(sanitizeAttachmentGstin('29AABCN5544K1Z7'), '29AABCN5544K1Z7');
+    assert.equal(sanitizeAttachmentGstin('../29ABC\r\n"evil/\\name'), '29ABC_evil_name');
+    assert.equal(sanitizeAttachmentGstin('   ///   '), 'vendor');
+    for (let i = 0; i < 20; i++) {
+      const ms = randomEmailDelayMs();
+      assert.ok(ms >= 3000 && ms <= 10000, `delay ${ms} out of [3000, 10000]`);
+    }
+    const delays: number[] = [];
+    const visited: string[] = [];
+    const vendorItems = [
+      { gstin: 'G1', email: 'a@example.com' },
+      { gstin: 'G2', email: 'bad-email' },
+      { gstin: 'G3', email: 'b@example.com' },
+      { gstin: 'G4', email: 'c@example.com' },
+    ];
+    const batchRes = await sendVendorEmailsInBatches(
+      vendorItems,
+      async (v) => {
+        visited.push(v.gstin);
+        if (!v.email.includes('@')) return { ok: false, attempted: false };
+        return { ok: true, attempted: true };
+      },
+      {
+        batchSize: 2,
+        delayFn: async (ms) => {
+          delays.push(ms);
+        },
+        shouldWait: (v) => v.email.includes('@'),
+      },
+    );
+    assert.equal(batchRes.batches, 2);
+    assert.deepEqual(visited, ['G1', 'G2', 'G3', 'G4']);
+    // 3 valid sends -> exactly 2 delays (between G1->G3 and G3->G4), none for invalid G2
+    assert.equal(delays.length, 2);
+    for (const ms of delays) assert.ok(ms >= 3000 && ms <= 10000);
   });
 });
