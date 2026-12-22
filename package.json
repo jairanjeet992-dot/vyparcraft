@@ -1,10 +1,32 @@
 {
   "name": "vyparcraft",
   "version": "1.0.0",
+  "description": "Free open-source GST billing, accounting and CA automation software for Indian businesses \u2014 offline-first, bank statement import, GST reconciliation (2A/2B/IMS), bill OCR, Tally push.",
+  "keywords": [
+    "gst",
+    "billing",
+    "accounting",
+    "india",
+    "gstr",
+    "reconciliation",
+    "bank-statement-import",
+    "tally",
+    "ca",
+    "invoice",
+    "inventory",
+    "offline",
+    "sqlite"
+  ],
+  "homepage": "https://github.com/jairanjeet992-dot/vyparcraft",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/jairanjeet992-dot/vyparcraft.git"
+  },
+  "license": "MIT",
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "concurrently -n \"API,WEB\" -c \"cyan,green\" \"npm.cmd run server\" \"npm.cmd run web\"",
+    "dev": "concurrently -n \"API,WEB\" -c \"cyan,green\" \"npm run server\" \"npm run web\"",
     "server": "node --experimental-strip-types --watch server/index.ts",
     "web": "vite",
     "build": "vite build",
