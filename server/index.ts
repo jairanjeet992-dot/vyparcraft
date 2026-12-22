@@ -21,10 +21,11 @@ import {
   extractTextFromPdfBuffer,
   parsePurchaseBillText,
 } from './ocrEngine.ts';
-import { makeDoc, reconcile, type ReconDoc, type ReconResult } from './gstRecon.ts';
+import { makeDoc, reconcile, type ReconDoc, type ReconMode, type ReconResult } from './gstRecon.ts';
 import {
   buildAllVendorsZip,
   buildReconXlsx,
+  buildVendorEmailTemplateXlsx,
   vendorEmailBody,
   vendorEmailSubject,
   type ManualOverrides,
@@ -958,22 +959,46 @@ app.post('/api/gstr2b/reconcile', (req, res) => {
 app.post('/api/gst-recon/run', (req, res) => {
   const {
     company_id,
+    company_gstin,
+    mode,
     period_from,
     period_to,
     portal_docs,
     book_docs,
+    gstr2a_docs,
+    gstr2b_docs,
     use_vyparcraft_books,
     carry_forward,
+    carry_forward_from,
     tolerance,
+    ignore_amount_diff,
+    ignore_date_diff,
+    date_tolerance_days,
+    clean_invoice_no,
+    strip_fy_suffix,
+    pan_level_match,
+    suggest_matches,
   } = req.body as {
     company_id: number;
+    company_gstin?: string;
+    mode?: ReconMode;
     period_from?: string;
     period_to?: string;
-    portal_docs: ReconDoc[];
+    portal_docs?: ReconDoc[];
     book_docs?: ReconDoc[];
+    gstr2a_docs?: ReconDoc[];
+    gstr2b_docs?: ReconDoc[];
     use_vyparcraft_books?: boolean;
     carry_forward?: ReconDoc[];
+    carry_forward_from?: string;
     tolerance?: number;
+    ignore_amount_diff?: boolean;
+    ignore_date_diff?: boolean;
+    date_tolerance_days?: number;
+    clean_invoice_no?: boolean;
+    strip_fy_suffix?: boolean;
+    pan_level_match?: boolean;
+    suggest_matches?: boolean;
   };
   const company = db.prepare('SELECT * FROM companies WHERE id = ?').get(company_id) as unknown as Company | undefined;
   if (!company) {
@@ -981,10 +1006,17 @@ app.post('/api/gst-recon/run', (req, res) => {
     return;
   }
 
+  const effectiveMode: ReconMode = mode ?? '2B_vs_PR';
+  const effectiveGstin = (company_gstin !== undefined ? company_gstin : company.gstin || '').trim().toUpperCase();
+  const toIsoBound = (val: string | undefined, end: boolean) => {
+    if (!val) return end ? '9999-12-31' : '0000-01-01';
+    return /^\d{4}-\d{2}-\d{2}$/.test(val) ? val : end ? `${val}-31` : `${val}-01`;
+  };
+
   let books: ReconDoc[] = (book_docs || []).map((d) => makeDoc({ ...d, source: 'books' }));
-  if (use_vyparcraft_books) {
-    const from = period_from ? `${period_from}-01` : '0000-01-01';
-    const to = period_to ? `${period_to}-31` : '9999-12-31';
+  if (use_vyparcraft_books && effectiveMode !== '2A_vs_2B') {
+    const from = toIsoBound(period_from, false);
+    const to = toIsoBound(period_to, true);
     const purchases = db
       .prepare(
         `SELECT i.*, p.name as party_name, p.gstin as party_gstin
@@ -1004,7 +1036,7 @@ app.post('/api/gst-recon/run', (req, res) => {
           doc_type: p.doc_type === 'debit_note' ? 'debit_note' : 'invoice',
           supplier_name: String(p.party_name || ''),
           supplier_gstin: String(p.party_gstin || ''),
-          recipient_gstin: company.gstin || '',
+          recipient_gstin: effectiveGstin,
           invoice_no: String(p.invoice_no || ''),
           invoice_date: String(p.invoice_date || ''),
           taxable_value: Number(p.subtotal || 0),
@@ -1018,14 +1050,28 @@ app.post('/api/gst-recon/run', (req, res) => {
     ];
   }
 
-  const portal = (portal_docs || []).map((d) => makeDoc({ ...d, source: 'portal' }));
+  const portal = (portal_docs || []).map((d) => makeDoc({ ...d, source: d.source || 'portal' }));
+  const docs2a = gstr2a_docs ? gstr2a_docs.map((d) => makeDoc({ ...d, source: 'gstr2a' })) : undefined;
+  const docs2b = gstr2b_docs ? gstr2b_docs.map((d) => makeDoc({ ...d, source: 'gstr2b' })) : undefined;
+
   const result = reconcile(portal, books, {
-    company_gstin: company.gstin || '',
+    mode: effectiveMode,
+    company_gstin: effectiveGstin,
     period_from,
     period_to,
     tolerance,
-    carry_forward: (carry_forward || []).map((d) => makeDoc({ ...d, source: 'portal' })),
-    current_period: period_to,
+    ignore_amount_diff,
+    ignore_date_diff,
+    date_tolerance_days,
+    clean_invoice_no,
+    strip_fy_suffix,
+    pan_level_match,
+    suggest_matches,
+    carry_forward: (carry_forward || []).map((d) => makeDoc({ ...d, source: 'portal', is_carry_forward: true })),
+    carry_forward_from,
+    current_period: (period_to || '').slice(0, 7),
+    gstr2a_docs: docs2a,
+    gstr2b_docs: docs2b,
   });
   res.json(result);
 });
@@ -1043,14 +1089,22 @@ app.get('/api/gst-recon/sessions', (req, res) => {
 });
 
 app.get('/api/gst-recon/sessions/:id', (req, res) => {
-  const row = db.prepare('SELECT * FROM gst_recon_sessions WHERE id = ?').get(Number(req.params.id)) as
-    | Record<string, unknown>
-    | undefined;
+  const id = Number(req.params.id);
+  const companyId = req.query.companyId ? Number(req.query.companyId) : null;
+  const row = (companyId
+    ? db.prepare('SELECT * FROM gst_recon_sessions WHERE id = ? AND company_id = ?').get(id, companyId)
+    : db.prepare('SELECT * FROM gst_recon_sessions WHERE id = ?').get(id)) as Record<string, unknown> | undefined;
   if (!row) {
     res.status(404).json({ error: 'Session not found' });
     return;
   }
-  res.json({ ...row, payload: JSON.parse(String(row.payload_json || '{}')) });
+  let payload: unknown = {};
+  try {
+    payload = JSON.parse(String(row.payload_json || '{}'));
+  } catch {
+    payload = {};
+  }
+  res.json({ ...row, payload });
 });
 
 app.post('/api/gst-recon/sessions', (req, res) => {
@@ -1087,16 +1141,25 @@ app.post('/api/gst-recon/sessions', (req, res) => {
 });
 
 app.delete('/api/gst-recon/sessions/:id', (req, res) => {
-  db.prepare('DELETE FROM gst_recon_sessions WHERE id = ?').run(Number(req.params.id));
+  const id = Number(req.params.id);
+  const companyId = req.query.companyId ? Number(req.query.companyId) : null;
+  if (companyId) {
+    db.prepare('DELETE FROM gst_recon_sessions WHERE id = ? AND company_id = ?').run(id, companyId);
+  } else {
+    db.prepare('DELETE FROM gst_recon_sessions WHERE id = ?').run(id);
+  }
   res.json({ ok: true });
 });
 
 // --- GST recon Excel export (native .xlsx, zero-dependency writer) ---
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+const safeFilePart = (s: string | undefined) => String(s || '').replace(/[^a-zA-Z0-9._-]+/g, '_');
 
 app.post('/api/gst-recon/export.xlsx', async (req, res) => {
-  const { company_id, kind, vendor_gstin, result, manual, period_from, period_to, source_type } = req.body as {
+  const { company_id, company_name, company_gstin, kind, vendor_gstin, result, manual, period_from, period_to, source_type } = req.body as {
     company_id: number;
+    company_name?: string;
+    company_gstin?: string;
     kind: 'full' | 'mismatches' | 'vendor' | 'all_vendors';
     vendor_gstin?: string;
     result: ReconResult;
@@ -1111,17 +1174,19 @@ app.post('/api/gst-recon/export.xlsx', async (req, res) => {
   }
   const company = db.prepare('SELECT * FROM companies WHERE id = ?').get(company_id) as unknown as Company | undefined;
   const meta: ReconExportMeta = {
-    company_name: company?.name || '',
-    company_gstin: company?.gstin || '',
+    company_name: company_name || company?.name || '',
+    company_gstin: company_gstin ?? company?.gstin ?? '',
     period_from,
     period_to,
     source_type,
   };
+  const safeFrom = safeFilePart(period_from);
+  const safeTo = safeFilePart(period_to);
   try {
     if (kind === 'all_vendors') {
       const zip = await buildAllVendorsZip(result, meta, manual || {});
       res.setHeader('Content-Type', 'application/zip');
-      res.setHeader('Content-Disposition', `attachment; filename="gst-recon-vendors-${period_from || ''}-${period_to || ''}.zip"`);
+      res.setHeader('Content-Disposition', `attachment; filename="gst-recon-vendors-${safeFrom}-${safeTo}.zip"`);
       res.send(Buffer.from(zip));
       return;
     }
@@ -1130,16 +1195,79 @@ app.post('/api/gst-recon/export.xlsx', async (req, res) => {
       return;
     }
     const xlsx = await buildReconXlsx(kind, result, meta, manual || {}, vendor_gstin || '');
+    const safeKind = safeFilePart(kind);
+    const safeGstin = safeFilePart(vendor_gstin);
     const filename =
       kind === 'vendor'
-        ? `gst-recon-${vendor_gstin}.xlsx`
-        : `gst-recon-${kind}-${period_from || ''}-${period_to || ''}.xlsx`;
+        ? `gst-recon-${safeGstin}.xlsx`
+        : `gst-recon-${safeKind}-${safeFrom}-${safeTo}.xlsx`;
     res.setHeader('Content-Type', XLSX_MIME);
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     res.send(Buffer.from(xlsx));
   } catch (e) {
     res.status(500).json({ error: e instanceof Error ? e.message : 'Excel export failed' });
   }
+});
+
+// Vendor email Excel template download & bulk import
+app.post('/api/gst-recon/vendor-emails/template.xlsx', async (req, res) => {
+  const { vendors } = req.body as {
+    vendors?: Array<{ supplier_gstin: string; supplier_name: string; email?: string }>;
+  };
+  try {
+    const xlsx = await buildVendorEmailTemplateXlsx(Array.isArray(vendors) ? vendors : []);
+    res.setHeader('Content-Type', XLSX_MIME);
+    res.setHeader('Content-Disposition', 'attachment; filename="vendor-emails-template.xlsx"');
+    res.send(Buffer.from(xlsx));
+  } catch (e) {
+    res.status(500).json({ error: e instanceof Error ? e.message : 'Template export failed' });
+  }
+});
+
+app.post('/api/gst-recon/vendor-emails/import', (req, res) => {
+  const { company_id, entries } = req.body as {
+    company_id: number;
+    entries: Array<{ supplier_gstin: string; email: string }>;
+  };
+  if (!company_id || !Array.isArray(entries)) {
+    res.status(400).json({ error: 'company_id and entries array are required' });
+    return;
+  }
+  const stmt = db.prepare(
+    `INSERT INTO vendor_emails (company_id, supplier_gstin, email, updated_at)
+     VALUES (?, ?, ?, datetime('now'))
+     ON CONFLICT(company_id, supplier_gstin) DO UPDATE SET email = excluded.email, updated_at = datetime('now')`,
+  );
+  let imported = 0;
+  let skipped = 0;
+  db.exec('BEGIN');
+  try {
+    for (const entry of entries) {
+      const gstin = String(entry.supplier_gstin || '').trim().toUpperCase();
+      const email = String(entry.email || '').trim();
+      if (!gstin || !isValidEmail(email)) {
+        skipped++;
+        continue;
+      }
+      stmt.run(company_id, gstin, email);
+      imported++;
+    }
+    db.exec('COMMIT');
+  } catch (e) {
+    db.exec('ROLLBACK');
+    res.status(500).json({ error: e instanceof Error ? e.message : 'Import failed' });
+    return;
+  }
+  const all = db
+    .prepare('SELECT supplier_gstin, email FROM vendor_emails WHERE company_id = ?')
+    .all(company_id) as Array<{ supplier_gstin: string; email: string }>;
+  logAudit(company_id, 'IMPORT', 'vendor_emails', company_id, `Imported ${imported} vendor emails (${skipped} skipped)`);
+  res.json({
+    ok: true,
+    imported,
+    skipped,
+    vendor_emails: Object.fromEntries(all.map((v) => [v.supplier_gstin, v.email])),
+  });
 });
 
 // --- Vendor email: SMTP settings, test mail, direct send with Excel attached ---

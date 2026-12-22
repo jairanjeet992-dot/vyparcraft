@@ -10,15 +10,22 @@
  * computed locally — no network calls.
  */
 
-export type ReconSource = 'portal' | 'books';
+export type ReconSource = 'portal' | 'books' | 'gstr2a' | 'gstr2b';
+export type ReconMode = '2B_vs_PR' | '2A_vs_PR' | '2A_vs_2B' | '2A_vs_2B_vs_PR' | 'IMS_vs_PR';
 export type ReconDocType = 'invoice' | 'credit_note' | 'debit_note';
 export type ReconStatus =
   | 'matched'
+  | 'minor_diff'
   | 'amount_mismatch'
+  | 'date_mismatch'
+  | 'tax_head_mismatch'
   | 'missing_in_books'
   | 'missing_in_portal'
+  | 'only_in_one_source'
   | 'duplicate'
   | 'suggested';
+
+export type ItcAvailability = 'claimable' | 'hold' | 'not_to_claim' | 'na';
 
 export interface ReconDoc {
   id: string;
@@ -42,6 +49,10 @@ export interface ReconDoc {
   ims_action_in_file?: string;
   /** Months this document has been pending (carry-forward), 0 = current. */
   age_months?: number;
+  /** True when brought forward from an earlier saved reconciliation. */
+  is_carry_forward?: boolean;
+  /** Name of the earlier session this doc was carried forward from. */
+  carry_forward_from?: string;
 }
 
 export interface ImsSuggestion {
@@ -54,29 +65,49 @@ export interface ReconRow {
   status: ReconStatus;
   portal: ReconDoc | null;
   books: ReconDoc | null;
+  /** Populated in 2A vs 2B and 3-way 2A vs 2B vs PR modes. */
+  gstr2a?: ReconDoc | null;
+  /** Populated in 2A vs 2B and 3-way 2A vs 2B vs PR modes. */
+  gstr2b?: ReconDoc | null;
   match_type: 'exact' | 'pan' | 'close' | 'manual' | 'none';
   match_score: number; // 0-100
   reason: string;
   checks: string[];
   ims: ImsSuggestion;
+  itc_availability: ItcAvailability;
   age_months: number;
+  is_carry_forward: boolean;
+  carry_forward_status?: 'resolved' | 'still_pending';
   taxable_diff: number;
   tax_diff: number;
+  date_diff_days: number;
+  tax_head_diff: boolean;
 }
 
 export interface ReconSummary {
   total_portal: number;
   total_books: number;
   matched: number;
+  minor_diff: number;
   amount_mismatch: number;
+  date_mismatch: number;
+  tax_head_mismatch: number;
   missing_in_books: number;
   missing_in_portal: number;
+  only_in_one_source: number;
   duplicate: number;
   suggested: number;
+  credit_debit_notes: number;
+  match_pct: number;
   portal_tax: number;
   books_tax: number;
+  total_itc: number;
   matched_tax: number;
-  at_risk_tax: number; // tax on portal docs not cleanly matched
+  at_risk_tax: number; // tax on docs not cleanly matched
+  not_to_claim_tax: number; // duplicates, wrong recipient GSTIN, rejected
+  cf_total: number;
+  cf_resolved: number;
+  cf_pending: number;
 }
 
 export interface VendorSummary {
@@ -88,24 +119,47 @@ export interface VendorSummary {
   portal_tax: number;
   books_tax: number;
   tax_diff: number;
+  at_risk_tax: number;
+  not_to_claim_tax: number;
 }
 
 export interface ReconResult {
   rows: ReconRow[];
   summary: ReconSummary;
   vendors: VendorSummary[];
+  mode?: ReconMode;
 }
 
 export interface ReconOptions {
+  mode?: ReconMode;
   company_gstin?: string;
-  period_from?: string; // yyyy-mm
-  period_to?: string; // yyyy-mm
-  /** Rupee tolerance for treating amounts as equal. Default 1. */
+  period_from?: string; // yyyy-mm or yyyy-mm-dd
+  period_to?: string; // yyyy-mm or yyyy-mm-dd
+  /** Rupee tolerance for treating amounts as minor/equal. Default 1. */
   tolerance?: number;
+  /** Toggle: ignore/accept amount differences up to tolerance. Default true. */
+  ignore_amount_diff?: boolean;
+  /** Toggle: ignore/accept date differences up to date_tolerance_days. Default false. */
+  ignore_date_diff?: boolean;
+  /** Max day difference accepted when ignore_date_diff is on. Default 0. */
+  date_tolerance_days?: number;
+  /** Toggle: clean invoice numbers (slashes, dashes, leading zeros). Default true. */
+  clean_invoice_no?: boolean;
+  /** Toggle: strip FY suffix like /2026-27 or -2627 when cleaning invoice numbers. Default false (UI enables). */
+  strip_fy_suffix?: boolean;
+  /** Toggle: PAN-level matching across GSTINs of same PAN. Default true. */
+  pan_level_match?: boolean;
+  /** Toggle: suggest close matches with similarity % for unmatched docs. Default true. */
+  suggest_matches?: boolean;
   /** Pending portal docs from earlier saved recons, for carry-forward. */
   carry_forward?: ReconDoc[];
+  /** Label of the session carried forward from. */
+  carry_forward_from?: string;
   /** Current period yyyy-mm used to age carry-forward docs. */
   current_period?: string;
+  /** Secondary source docs for 2A vs 2B or 3-way 2A vs 2B vs PR. */
+  gstr2a_docs?: ReconDoc[];
+  gstr2b_docs?: ReconDoc[];
 }
 
 // ---------------------------------------------------------------------------
@@ -135,6 +189,45 @@ export function normalizeInvoiceNo(raw: string): string {
     .filter(Boolean)
     .map((tok) => tok.replace(/^0+(?=\d)/, '').replace(/([A-Z])0+(?=\d)/g, '$1'));
   return tokens.join('');
+}
+
+/**
+ * Cleans an invoice number according to user toggles (slashes/dashes/leading zeros
+ * and optional financial-year prefix/suffix removal like /2026-27 or -2627).
+ */
+export function cleanInvoiceNoForMatch(
+  raw: string,
+  opts: { clean?: boolean; stripFy?: boolean } = {},
+): string {
+  const clean = opts.clean !== false;
+  if (!clean) return String(raw ?? '').trim().toUpperCase();
+  let s = String(raw ?? '').toUpperCase().trim();
+  if (opts.stripFy) {
+    // Strip common Indian FY tokens like /2026-27, -FY26-27, /26-27, -2627, /2025-26
+    s = s
+      .replace(/(?:^|[\s/\\_-])(?:FY\s*)?20\d{2}\s*[-/]\s*(?:20)?\d{2}(?=$|[\s/\\_-])/gi, '')
+      .replace(/(?:^|[\s/\\_-])FY\s*\d{2}[-/]?\d{2}(?=$|[\s/\\_-])/gi, '')
+      .replace(/[\s/\\_-](?:2[0-9][- /]?2[1-9]|2[0-9]3[0-9])$/g, '');
+  }
+  return normalizeInvoiceNo(s) || normalizeInvoiceNo(raw);
+}
+
+/** Signed difference in calendar days (a - b), or 0 if either date is missing/invalid. */
+export function daysBetweenDates(a: string, b: string): number {
+  if (!a || !b) return 0;
+  const da = Date.parse(`${a}T00:00:00Z`);
+  const db = Date.parse(`${b}T00:00:00Z`);
+  if (Number.isNaN(da) || Number.isNaN(db)) return 0;
+  return Math.round((da - db) / 86400000);
+}
+
+/** Returns sorted unique yyyy-mm periods found across documents. */
+export function detectPeriods(docs: ReconDoc[]): string[] {
+  const set = new Set<string>();
+  for (const d of docs) {
+    if (d.period && /^\d{4}-\d{2}$/.test(d.period)) set.add(d.period);
+  }
+  return [...set].sort();
 }
 
 export function parseAmount(raw: unknown): number {
@@ -193,6 +286,8 @@ export function parseDate(raw: unknown): string {
 
 function iso(y: number, mo: number, d: number): string {
   if (mo < 1 || mo > 12 || d < 1 || d > 31) return '';
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return '';
   return `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 }
 
@@ -252,6 +347,8 @@ export function makeDoc(partial: Partial<ReconDoc> & { source: ReconSource }): R
     total_value: round2(partial.total_value ?? taxable + totalTax),
     ims_action_in_file: partial.ims_action_in_file,
     age_months: partial.age_months ?? 0,
+    ...(partial.is_carry_forward ? { is_carry_forward: true } : {}),
+    ...(partial.carry_forward_from ? { carry_forward_from: partial.carry_forward_from } : {}),
   };
 }
 
@@ -330,19 +427,19 @@ export const RECON_FIELDS: Array<{ field: ReconField; label: string }> = [
 ];
 
 const HEADER_SYNONYMS: Record<ReconField, string[]> = {
-  supplier_gstin: ['supplier gstin', 'gstin of supplier', 'supplier gstin uin', 'ctin', 'vendor gstin', 'party gstin', 'gstin'],
-  supplier_name: ['supplier name', 'trade legal name', 'trade name', 'vendor name', 'party name', 'supplier', 'vendor', 'name of supplier'],
+  supplier_gstin: ['supplier gstin', 'gstin of supplier', 'supplier gstin uin', 'gstin uin', 'gstin uin no', 'ctin', 'vendor gstin', 'party gstin', 'gstin'],
+  supplier_name: ['supplier name', 'trade legal name', 'trade name', 'vendor name', 'party name', 'party s name', 'particulars', 'supplier', 'vendor', 'name of supplier'],
   recipient_gstin: ['recipient gstin', 'gstin of recipient', 'buyer gstin', 'customer gstin'],
-  invoice_no: ['invoice number', 'invoice no', 'document number', 'document no', 'bill number', 'bill no', 'note number', 'note no', 'inum', 'nt num', 'voucher number', 'voucher no', 'invoice'],
-  invoice_date: ['invoice date', 'document date', 'bill date', 'note date', 'date', 'idt', 'nt dt'],
-  doc_type: ['document type', 'doc type', 'type of document', 'invoice type', 'voucher type', 'ntty', 'type'],
-  taxable_value: ['taxable value', 'taxable amount', 'taxable', 'assessable value', 'txval', 'value of supply'],
-  cgst: ['central tax', 'cgst amount', 'cgst', 'camt'],
-  sgst: ['state ut tax', 'state tax', 'sgst amount', 'sgst', 'samt'],
-  igst: ['integrated tax', 'igst amount', 'igst', 'iamt'],
-  cess: ['cess amount', 'cess', 'csamt'],
+  invoice_no: ['supplier invoice no', 'supplier invoice number', 'suppliers ref', 'supplier ref', 'invoice number', 'invoice no', 'document number', 'document no', 'bill number', 'bill no', 'note number', 'note no', 'inum', 'nt num', 'vch no', 'voucher number', 'voucher no', 'invoice'],
+  invoice_date: ['supplier invoice date', 'invoice date', 'document date', 'bill date', 'note date', 'vch date', 'date', 'idt', 'nt dt'],
+  doc_type: ['document type', 'doc type', 'type of document', 'invoice type', 'vch type', 'voucher type', 'ntty', 'type'],
+  taxable_value: ['taxable value', 'taxable amount', 'taxable', 'assessable value', 'txval', 'value of supply', 'value'],
+  cgst: ['central tax', 'cgst amount', 'input cgst', 'cgst', 'camt'],
+  sgst: ['state ut tax', 'state tax', 'sgst amount', 'input sgst', 'sgst', 'samt'],
+  igst: ['integrated tax', 'igst amount', 'input igst', 'igst', 'iamt'],
+  cess: ['cess amount', 'input cess', 'cess', 'csamt'],
   total_tax: ['total tax', 'tax amount', 'gst amount', 'total gst'],
-  total_value: ['invoice value', 'total invoice value', 'document value', 'total value', 'bill amount', 'grand total', 'val', 'amount'],
+  total_value: ['invoice value', 'total invoice value', 'document value', 'total value', 'bill amount', 'gross total', 'grand total', 'val', 'amount'],
   ims_action: ['ims action', 'action taken', 'action', 'status'],
 };
 
@@ -614,8 +711,27 @@ function editDistance(a: string, b: string): number {
   return dp[b.length];
 }
 
-function docKey(d: ReconDoc): string {
-  return `${d.supplier_gstin}|${normalizeInvoiceNo(d.invoice_no)}|${d.doc_type}`;
+function docKey(d: ReconDoc, opts?: { clean?: boolean; stripFy?: boolean }): string {
+  return `${d.supplier_gstin}|${cleanInvoiceNoForMatch(d.invoice_no, opts)}|${d.doc_type}`;
+}
+
+function isTaxHeadMismatch(a: ReconDoc, b: ReconDoc, tol: number): boolean {
+  const aIgst = Math.abs(a.igst);
+  const bIgst = Math.abs(b.igst);
+  const aLocal = Math.abs(a.cgst) + Math.abs(a.sgst);
+  const bLocal = Math.abs(b.cgst) + Math.abs(b.sgst);
+  // Only compare tax heads when both documents provide a CGST/SGST/IGST breakdown
+  if (aIgst + aLocal <= 0.01 || bIgst + bLocal <= 0.01) return false;
+  const igstSplitSwap = (aIgst > tol && bLocal > tol && bIgst <= tol) || (bIgst > tol && aLocal > tol && aIgst <= tol);
+  if (igstSplitSwap) return true;
+  if (Math.abs(a.igst - b.igst) > tol || Math.abs(a.cgst - b.cgst) > tol || Math.abs(a.sgst - b.sgst) > tol) {
+    return true;
+  }
+  return false;
+}
+
+function isExactAmount(a: ReconDoc, b: ReconDoc): boolean {
+  return Math.abs(a.taxable_value - b.taxable_value) <= 0.01 && Math.abs(a.total_tax - b.total_tax) <= 0.01;
 }
 
 function amountsEqual(a: ReconDoc, b: ReconDoc, tol: number): boolean {
@@ -635,10 +751,12 @@ function smartChecks(doc: ReconDoc, opts: ReconOptions): string[] {
   ) {
     checks.push(`Recipient GSTIN ${doc.recipient_gstin} is not your GSTIN — wrong-GSTIN document`);
   }
-  if (doc.period && opts.period_from && doc.period < opts.period_from) {
+  const pFrom = (opts.period_from || '').slice(0, 7);
+  const pTo = (opts.period_to || '').slice(0, 7);
+  if (doc.period && pFrom && doc.period < pFrom) {
     checks.push(`Document period ${doc.period} is before selected range`);
   }
-  if (doc.period && opts.period_to && doc.period > opts.period_to) {
+  if (doc.period && pTo && doc.period > pTo) {
     checks.push(`Document period ${doc.period} is after selected range`);
   }
   if (!doc.invoice_no) checks.push('Invoice number missing');
@@ -651,6 +769,7 @@ function imsSuggestion(row: {
   portal: ReconDoc | null;
   checks: string[];
   tax_diff: number;
+  date_diff_days: number;
 }): ImsSuggestion {
   if (!row.portal) return { action: 'na', reason: 'Not on portal — nothing to action in IMS' };
   if (row.checks.some((c) => c.includes('not your GSTIN'))) {
@@ -659,8 +778,14 @@ function imsSuggestion(row: {
   switch (row.status) {
     case 'matched':
       return { action: 'accept', reason: 'Matches purchase register' };
+    case 'minor_diff':
+      return { action: 'accept', reason: 'Matches within allowed tolerance — review minor difference' };
     case 'duplicate':
       return { action: 'reject', reason: 'Duplicate document on portal' };
+    case 'tax_head_mismatch':
+      return { action: 'pending', reason: 'IGST vs CGST/SGST tax head differs — verify place of supply' };
+    case 'date_mismatch':
+      return { action: 'pending', reason: `Invoice date differs by ${Math.abs(row.date_diff_days)} day(s) — verify` };
     case 'amount_mismatch':
       return {
         action: 'pending',
@@ -670,30 +795,203 @@ function imsSuggestion(row: {
       return { action: 'pending', reason: 'Not in purchase register — confirm goods/services received' };
     case 'suggested':
       return { action: 'pending', reason: 'Close match in books needs confirmation' };
+    case 'only_in_one_source':
+      return { action: 'pending', reason: 'Present in only one source — verify supplier filing' };
     default:
       return { action: 'pending', reason: 'Review manually' };
   }
 }
 
+export function computeItcAvailability(row: {
+  status: ReconStatus;
+  portal: ReconDoc | null;
+  books: ReconDoc | null;
+  ims: ImsSuggestion;
+  checks: string[];
+}): ItcAvailability {
+  if (row.checks.some((c) => c.includes('not your GSTIN')) || row.ims.action === 'reject') return 'not_to_claim';
+  if (row.status === 'duplicate') return 'not_to_claim';
+  if (row.status === 'matched' || row.status === 'minor_diff') return 'claimable';
+  if (row.status === 'missing_in_portal') return 'hold';
+  if (!row.portal && row.books) return 'hold';
+  return 'hold';
+}
+
+export function summarizeRecon(
+  rows: ReconRow[],
+  totalPortal?: number,
+  totalBooks?: number,
+): { summary: ReconSummary; vendors: VendorSummary[] } {
+  const count = (s: ReconStatus) => rows.filter((r) => r.status === s).length;
+  const matchedCount = count('matched');
+  const minorCount = count('minor_diff');
+  const portalCount = totalPortal ?? rows.filter((r) => Boolean(r.portal || r.gstr2b || r.gstr2a)).length;
+  const booksCount = totalBooks ?? rows.filter((r) => Boolean(r.books)).length;
+  const totalUnique = rows.length;
+  const matchPct = totalUnique > 0 ? round2(((matchedCount + minorCount) / totalUnique) * 100) : 0;
+
+  const portalTax = round2(rows.reduce((s, r) => s + (r.portal?.total_tax ?? 0), 0));
+  const booksTax = round2(rows.reduce((s, r) => s + (r.books?.total_tax ?? 0), 0));
+  const matchedTax = round2(
+    rows
+      .filter((r) => r.status === 'matched' || r.status === 'minor_diff')
+      .reduce((s, r) => s + (r.portal?.total_tax ?? r.gstr2b?.total_tax ?? r.gstr2a?.total_tax ?? 0), 0),
+  );
+  const notToClaimTax = round2(
+    rows
+      .filter((r) => r.itc_availability === 'not_to_claim')
+      .reduce((s, r) => s + (r.portal?.total_tax ?? r.books?.total_tax ?? r.gstr2a?.total_tax ?? 0), 0),
+  );
+  const atRiskTax = round2(
+    rows
+      .filter((r) => r.status !== 'matched' && r.status !== 'minor_diff' && r.itc_availability !== 'not_to_claim')
+      .reduce((s, r) => s + (r.portal?.total_tax ?? r.books?.total_tax ?? r.gstr2a?.total_tax ?? 0), 0),
+  );
+
+  const cfRows = rows.filter((r) => r.is_carry_forward);
+  const cfResolved = cfRows.filter((r) => r.status === 'matched' || r.status === 'minor_diff').length;
+
+  const summary: ReconSummary = {
+    total_portal: portalCount,
+    total_books: booksCount,
+    matched: matchedCount,
+    minor_diff: minorCount,
+    amount_mismatch: count('amount_mismatch'),
+    date_mismatch: count('date_mismatch'),
+    tax_head_mismatch: count('tax_head_mismatch'),
+    missing_in_books: count('missing_in_books'),
+    missing_in_portal: count('missing_in_portal'),
+    only_in_one_source: count('only_in_one_source'),
+    duplicate: count('duplicate'),
+    suggested: count('suggested'),
+    credit_debit_notes: rows.filter((r) => {
+      const d = r.portal ?? r.books ?? r.gstr2a ?? r.gstr2b;
+      return d && d.doc_type !== 'invoice';
+    }).length,
+    match_pct: matchPct,
+    portal_tax: portalTax,
+    books_tax: booksTax,
+    total_itc: portalTax || booksTax,
+    matched_tax: matchedTax,
+    at_risk_tax: atRiskTax,
+    not_to_claim_tax: notToClaimTax,
+    cf_total: cfRows.length,
+    cf_resolved: cfResolved,
+    cf_pending: cfRows.length - cfResolved,
+  };
+
+  const vendorMap = new Map<string, VendorSummary>();
+  for (const r of rows) {
+    const doc = r.portal ?? r.books ?? r.gstr2a ?? r.gstr2b;
+    if (!doc) continue;
+    const key = doc.supplier_gstin || doc.supplier_name || 'UNKNOWN';
+    const v =
+      vendorMap.get(key) ??
+      ({
+        supplier_gstin: doc.supplier_gstin,
+        supplier_name: doc.supplier_name,
+        docs: 0,
+        matched: 0,
+        issues: 0,
+        portal_tax: 0,
+        books_tax: 0,
+        tax_diff: 0,
+        at_risk_tax: 0,
+        not_to_claim_tax: 0,
+      } as VendorSummary);
+    v.docs++;
+    const isClean = r.status === 'matched' || r.status === 'minor_diff';
+    if (isClean) v.matched++;
+    else v.issues++;
+    v.portal_tax = round2(v.portal_tax + (r.portal?.total_tax ?? 0));
+    v.books_tax = round2(v.books_tax + (r.books?.total_tax ?? 0));
+    v.tax_diff = round2(v.portal_tax - v.books_tax);
+    const rowTax = r.portal?.total_tax ?? r.books?.total_tax ?? r.gstr2a?.total_tax ?? 0;
+    if (r.itc_availability === 'not_to_claim') {
+      v.not_to_claim_tax = round2(v.not_to_claim_tax + rowTax);
+    } else if (!isClean) {
+      v.at_risk_tax = round2(v.at_risk_tax + rowTax);
+    }
+    if (!v.supplier_name && doc.supplier_name) v.supplier_name = doc.supplier_name;
+    vendorMap.set(key, v);
+  }
+
+  const vendors = [...vendorMap.values()].sort(
+    (a, b) => b.at_risk_tax - a.at_risk_tax || b.issues - a.issues || a.supplier_name.localeCompare(b.supplier_name),
+  );
+  return { summary, vendors };
+}
+
 export function reconcile(portalDocs: ReconDoc[], bookDocs: ReconDoc[], opts: ReconOptions = {}): ReconResult {
-  const tol = opts.tolerance ?? 1;
-  const currentPeriod =
-    opts.current_period || opts.period_to || portalDocs.map((d) => d.period).filter(Boolean).sort().pop() || '';
+  const mode: ReconMode = opts.mode ?? '2B_vs_PR';
+  const ignoreAmt = opts.ignore_amount_diff !== false;
+  const tol = ignoreAmt ? Math.max(0, opts.tolerance ?? 1) : 0;
+  const ignoreDate = opts.ignore_date_diff === true;
+  const dateTolDays = ignoreDate ? Math.max(0, opts.date_tolerance_days ?? 0) : -1;
+  const cleanOpts = { clean: opts.clean_invoice_no !== false, stripFy: opts.strip_fy_suffix === true };
+  const allowPan = opts.pan_level_match !== false;
+  const allowSuggest = opts.suggest_matches !== false;
+
+  const is2A2B = mode === '2A_vs_2B';
+  const isThreeWay = mode === '2A_vs_2B_vs_PR';
+
+  // Decide primary left (portal) and right (books) lists by mode
+  const rawLeft = is2A2B ? (opts.gstr2a_docs ?? portalDocs) : isThreeWay ? (opts.gstr2b_docs?.length ? opts.gstr2b_docs : portalDocs) : portalDocs;
+  const rawRight = is2A2B ? (opts.gstr2b_docs ?? bookDocs) : bookDocs;
+  const aux2A = isThreeWay ? (opts.gstr2a_docs ?? []) : [];
+
+  const currentPeriod = (
+    opts.current_period ||
+    opts.period_to ||
+    rawLeft.map((d) => d.period).filter(Boolean).sort().pop() ||
+    ''
+  ).slice(0, 7);
 
   // Carry-forward: merge earlier pending portal docs not already present.
-  const portal: ReconDoc[] = [...portalDocs];
-  const presentKeys = new Set(portal.map(docKey));
+  const portal: ReconDoc[] = [...rawLeft];
+  const presentKeys = new Set(portal.map((d) => docKey(d, cleanOpts)));
   for (const cf of opts.carry_forward ?? []) {
-    if (presentKeys.has(docKey(cf))) continue;
+    if (presentKeys.has(docKey(cf, cleanOpts))) continue;
     const age = cf.period && currentPeriod ? Math.max(0, monthsBetween(cf.period, currentPeriod)) : (cf.age_months ?? 0);
-    portal.push({ ...cf, age_months: age });
-    presentKeys.add(docKey(cf));
+    portal.push({
+      ...cf,
+      age_months: age,
+      is_carry_forward: true,
+      carry_forward_from: cf.carry_forward_from || opts.carry_forward_from || 'Previous period',
+    });
+    presentKeys.add(docKey(cf, cleanOpts));
   }
 
   const rows: ReconRow[] = [];
   let rowSeq = 0;
-  const pushRow = (r: Omit<ReconRow, 'id' | 'ims'> & { ims?: ImsSuggestion }) => {
-    const row: ReconRow = { ...r, id: `row-${++rowSeq}`, ims: r.ims ?? imsSuggestion(r) };
+  const pushRow = (
+    r: Omit<ReconRow, 'id' | 'ims' | 'itc_availability' | 'date_diff_days' | 'tax_head_diff' | 'is_carry_forward' | 'carry_forward_status'> & {
+      ims?: ImsSuggestion;
+      date_diff_days?: number;
+      tax_head_diff?: boolean;
+      is_carry_forward?: boolean;
+    },
+  ) => {
+    const dateDiff = r.date_diff_days ?? 0;
+    const taxHeadDiff = r.tax_head_diff ?? false;
+    const isCf = r.is_carry_forward ?? Boolean(r.portal?.is_carry_forward);
+    const cfStatus = isCf
+      ? r.status === 'matched' || r.status === 'minor_diff'
+        ? 'resolved'
+        : 'still_pending'
+      : undefined;
+    const ims = r.ims ?? imsSuggestion({ ...r, date_diff_days: dateDiff });
+    const itc = computeItcAvailability({ status: r.status, portal: r.portal, books: r.books, ims, checks: r.checks });
+    const row: ReconRow = {
+      ...r,
+      id: `row-${++rowSeq}`,
+      ims,
+      itc_availability: itc,
+      date_diff_days: dateDiff,
+      tax_head_diff: taxHeadDiff,
+      is_carry_forward: isCf,
+      ...(cfStatus ? { carry_forward_status: cfStatus } : {}),
+    };
     rows.push(row);
     return row;
   };
@@ -703,21 +1001,113 @@ export function reconcile(portalDocs: ReconDoc[], bookDocs: ReconDoc[], opts: Re
     const seen = new Map<string, ReconDoc>();
     const dupIds = new Set<string>();
     for (const d of docs) {
-      const key = docKey(d);
-      if (!normalizeInvoiceNo(d.invoice_no)) continue;
+      const key = docKey(d, cleanOpts);
+      if (!cleanInvoiceNoForMatch(d.invoice_no, cleanOpts)) continue;
       if (seen.has(key)) dupIds.add(d.id);
       else seen.set(key, d);
     }
     return dupIds;
   };
   const portalDup = markDuplicates(portal);
-  const booksDup = markDuplicates(bookDocs);
+  const booksDup = markDuplicates(rawRight);
 
-  const booksPool = bookDocs.filter((d) => !booksDup.has(d.id));
+  const booksPool = rawRight.filter((d) => !booksDup.has(d.id));
   const usedBooks = new Set<string>();
   const unmatchedPortal: ReconDoc[] = [];
 
-  const tryMatch = (predicate: (b: ReconDoc) => boolean): ReconDoc | undefined => booksPool.find((b) => !usedBooks.has(b.id) && predicate(b));
+  const tryMatch = (predicate: (b: ReconDoc) => boolean): ReconDoc | undefined =>
+    booksPool.find((b) => !usedBooks.has(b.id) && predicate(b));
+
+  // Optional 2A lookup map for 3-way reconciliation
+  const aux2AMap = new Map<string, ReconDoc>();
+  const used2A = new Set<string>();
+  for (const d of aux2A) {
+    const k = docKey(d, cleanOpts);
+    if (!aux2AMap.has(k)) aux2AMap.set(k, d);
+  }
+  const pick2A = (p: ReconDoc | null, b: ReconDoc | null): ReconDoc | null => {
+    if (!isThreeWay) return undefined as unknown as null;
+    for (const ref of [p, b]) {
+      if (!ref) continue;
+      const hit = aux2AMap.get(docKey(ref, cleanOpts));
+      if (hit && !used2A.has(hit.id)) {
+        used2A.add(hit.id);
+        return hit;
+      }
+    }
+    return null;
+  };
+
+  const classifyMatch = (
+    p: ReconDoc,
+    b: ReconDoc,
+    matchType: ReconRow['match_type'],
+  ): { status: ReconStatus; reason: string; dateDiff: number; taxHeadDiff: boolean } => {
+    const exactAmt = isExactAmount(p, b);
+    const withinAmtTol = amountsEqual(p, b, tol);
+    const taxHeadDiff = isTaxHeadMismatch(p, b, Math.max(tol, 0.01));
+    const dateDiff = daysBetweenDates(p.invoice_date, b.invoice_date);
+    const absDateDiff = Math.abs(dateDiff);
+    const dateHasBoth = Boolean(p.invoice_date && b.invoice_date);
+    const dateDiffers = dateHasBoth && absDateDiff > 0;
+    const withinDateTol = ignoreDate && absDateDiff <= dateTolDays;
+
+    if (!withinAmtTol) {
+      return {
+        status: 'amount_mismatch',
+        reason:
+          matchType === 'pan'
+            ? 'Matched on PAN + invoice no., amounts differ beyond tolerance'
+            : 'Invoice matched, amounts differ beyond tolerance',
+        dateDiff,
+        taxHeadDiff,
+      };
+    }
+    if (taxHeadDiff) {
+      return {
+        status: 'tax_head_mismatch',
+        reason: 'Total tax matches, but IGST vs CGST/SGST tax head differs',
+        dateDiff,
+        taxHeadDiff: true,
+      };
+    }
+    if (dateDiffers && !withinDateTol && ignoreDate) {
+      return {
+        status: 'date_mismatch',
+        reason: `Amounts match, invoice date differs by ${absDateDiff} day(s) (limit: ${dateTolDays})`,
+        dateDiff,
+        taxHeadDiff: false,
+      };
+    }
+    if (!exactAmt && withinAmtTol) {
+      const amtGap = round2(Math.abs(p.total_tax - b.total_tax) || Math.abs(p.taxable_value - b.taxable_value));
+      return {
+        status: 'minor_diff',
+        reason: `Within tolerance (₹${amtGap.toFixed(2)} diff, limit ₹${tol.toFixed(2)})`,
+        dateDiff,
+        taxHeadDiff: false,
+      };
+    }
+    if (dateDiffers && withinDateTol) {
+      return {
+        status: 'minor_diff',
+        reason: `Date differs by ${absDateDiff} day(s) (within ${dateTolDays}-day tolerance)`,
+        dateDiff,
+        taxHeadDiff: false,
+      };
+    }
+    return {
+      status: 'matched',
+      reason:
+        matchType === 'pan'
+          ? 'Matched on PAN + invoice number (supplier GSTIN state differs)'
+          : is2A2B
+            ? 'GSTR-2A and GSTR-2B agree'
+            : 'GSTIN, invoice number and amounts agree',
+      dateDiff,
+      taxHeadDiff: false,
+    };
+  };
 
   for (const p of portal) {
     const checks = smartChecks(p, opts);
@@ -726,9 +1116,11 @@ export function reconcile(portalDocs: ReconDoc[], bookDocs: ReconDoc[], opts: Re
         status: 'duplicate',
         portal: p,
         books: null,
+        ...(is2A2B ? { gstr2a: p, gstr2b: null } : {}),
+        ...(isThreeWay ? { gstr2b: p, gstr2a: pick2A(p, null) } : {}),
         match_type: 'none',
         match_score: 0,
-        reason: 'Same GSTIN + invoice number appears more than once in portal files',
+        reason: `Same GSTIN + invoice number appears more than once in ${is2A2B ? 'GSTR-2A' : 'portal files'}`,
         checks: [...checks, 'Duplicate in portal data'],
         age_months: p.age_months ?? 0,
         taxable_diff: 0,
@@ -737,17 +1129,19 @@ export function reconcile(portalDocs: ReconDoc[], bookDocs: ReconDoc[], opts: Re
       continue;
     }
 
-    const pNorm = normalizeInvoiceNo(p.invoice_no);
+    const pNorm = cleanInvoiceNoForMatch(p.invoice_no, cleanOpts);
     // Tier 1: exact GSTIN + invoice + doc type.
-    let match = tryMatch((b) => b.supplier_gstin === p.supplier_gstin && normalizeInvoiceNo(b.invoice_no) === pNorm && b.doc_type === p.doc_type,
+    let match = tryMatch(
+      (b) => b.supplier_gstin === p.supplier_gstin && cleanInvoiceNoForMatch(b.invoice_no, cleanOpts) === pNorm && b.doc_type === p.doc_type,
     );
     let matchType: ReconRow['match_type'] = 'exact';
     let score = 100;
     // Tier 2: same PAN (different state GSTIN) + invoice.
-    if (!match && panFromGstin(p.supplier_gstin)) {
-      match = tryMatch((b) =>
+    if (!match && allowPan && panFromGstin(p.supplier_gstin)) {
+      match = tryMatch(
+        (b) =>
           panFromGstin(b.supplier_gstin) === panFromGstin(p.supplier_gstin) &&
-          normalizeInvoiceNo(b.invoice_no) === pNorm &&
+          cleanInvoiceNoForMatch(b.invoice_no, cleanOpts) === pNorm &&
           b.doc_type === p.doc_type,
       );
       matchType = 'pan';
@@ -756,40 +1150,43 @@ export function reconcile(portalDocs: ReconDoc[], bookDocs: ReconDoc[], opts: Re
 
     if (match) {
       usedBooks.add(match.id);
-      const equal = amountsEqual(p, match, tol);
+      const cls = classifyMatch(p, match, matchType);
       pushRow({
-        status: equal ? 'matched' : 'amount_mismatch',
+        status: cls.status,
         portal: p,
-        books: match,
+        books: is2A2B ? null : match,
+        ...(is2A2B ? { gstr2a: p, gstr2b: match } : {}),
+        ...(isThreeWay ? { gstr2b: p, gstr2a: pick2A(p, match) } : {}),
         match_type: matchType,
         match_score: score,
-        reason:
-          matchType === 'pan'
-            ? 'Matched on PAN + invoice number (supplier GSTIN state differs)'
-            : equal
-              ? 'GSTIN, invoice number and amounts agree'
-              : 'GSTIN and invoice number agree, amounts differ',
-        checks,
+        reason: cls.reason,
+        checks: cls.status === 'tax_head_mismatch' ? [...checks, 'Tax head mismatch (IGST vs CGST/SGST)'] : checks,
         age_months: p.age_months ?? 0,
         taxable_diff: round2(p.taxable_value - match.taxable_value),
         tax_diff: round2(p.total_tax - match.total_tax),
+        date_diff_days: cls.dateDiff,
+        tax_head_diff: cls.taxHeadDiff,
       });
     } else {
       unmatchedPortal.push(p);
     }
   }
 
-  // Tier 3: close-match suggestions for the leftovers (not auto-matched).
+  // Tier 3: close-match suggestions for the leftovers (NEVER auto-accepted).
   const stillUnmatched: ReconDoc[] = [];
   for (const p of unmatchedPortal) {
-    const pNorm = normalizeInvoiceNo(p.invoice_no);
+    if (!allowSuggest) {
+      stillUnmatched.push(p);
+      continue;
+    }
+    const pNorm = cleanInvoiceNoForMatch(p.invoice_no, cleanOpts);
     let best: { doc: ReconDoc; score: number; why: string } | null = null;
     for (const b of booksPool) {
       if (usedBooks.has(b.id) || b.doc_type !== p.doc_type) continue;
       const sameGstin = b.supplier_gstin === p.supplier_gstin;
-      const samePan = panFromGstin(b.supplier_gstin) !== '' && panFromGstin(b.supplier_gstin) === panFromGstin(p.supplier_gstin);
+      const samePan = allowPan && panFromGstin(b.supplier_gstin) !== '' && panFromGstin(b.supplier_gstin) === panFromGstin(p.supplier_gstin);
       if (!sameGstin && !samePan) continue;
-      const dist = editDistance(pNorm, normalizeInvoiceNo(b.invoice_no));
+      const dist = editDistance(pNorm, cleanInvoiceNoForMatch(b.invoice_no, cleanOpts));
       const amtClose = Math.abs(p.taxable_value - b.taxable_value) <= Math.max(tol, p.taxable_value * 0.01);
       const taxClose = Math.abs(p.total_tax - b.total_tax) <= tol;
       let score = 0;
@@ -813,7 +1210,9 @@ export function reconcile(portalDocs: ReconDoc[], bookDocs: ReconDoc[], opts: Re
       pushRow({
         status: 'suggested',
         portal: p,
-        books: best.doc,
+        books: is2A2B ? null : best.doc,
+        ...(is2A2B ? { gstr2a: p, gstr2b: best.doc } : {}),
+        ...(isThreeWay ? { gstr2b: p, gstr2a: pick2A(p, best.doc) } : {}),
         match_type: 'close',
         match_score: Math.min(95, best.score),
         reason: `Possible match: ${best.why}`,
@@ -821,6 +1220,8 @@ export function reconcile(portalDocs: ReconDoc[], bookDocs: ReconDoc[], opts: Re
         age_months: p.age_months ?? 0,
         taxable_diff: round2(p.taxable_value - best.doc.taxable_value),
         tax_diff: round2(p.total_tax - best.doc.total_tax),
+        date_diff_days: daysBetweenDates(p.invoice_date, best.doc.invoice_date),
+        tax_head_diff: isTaxHeadMismatch(p, best.doc, Math.max(tol, 0.01)),
       });
     } else {
       stillUnmatched.push(p);
@@ -828,13 +1229,20 @@ export function reconcile(portalDocs: ReconDoc[], bookDocs: ReconDoc[], opts: Re
   }
 
   for (const p of stillUnmatched) {
+    const matched2A = isThreeWay ? pick2A(p, null) : null;
     pushRow({
-      status: 'missing_in_books',
+      status: is2A2B ? 'only_in_one_source' : 'missing_in_books',
       portal: p,
       books: null,
+      ...(is2A2B ? { gstr2a: p, gstr2b: null } : {}),
+      ...(isThreeWay ? { gstr2b: p, gstr2a: matched2A } : {}),
       match_type: 'none',
       match_score: 0,
-      reason: 'On portal but not found in purchase register',
+      reason: is2A2B
+        ? 'In GSTR-2A only — not present in GSTR-2B'
+        : isThreeWay && matched2A
+          ? 'In GSTR-2A & 2B, missing in Purchase Register'
+          : 'On portal but not found in purchase register',
       checks: smartChecks(p, opts),
       age_months: p.age_months ?? 0,
       taxable_diff: p.taxable_value,
@@ -842,78 +1250,68 @@ export function reconcile(portalDocs: ReconDoc[], bookDocs: ReconDoc[], opts: Re
     });
   }
 
-  for (const b of bookDocs) {
+  for (const b of rawRight) {
     if (usedBooks.has(b.id)) continue;
     const isDup = booksDup.has(b.id);
+    const matched2A = isThreeWay ? pick2A(null, b) : null;
     pushRow({
-      status: isDup ? 'duplicate' : 'missing_in_portal',
-      portal: null,
-      books: b,
+      status: isDup ? 'duplicate' : is2A2B ? 'only_in_one_source' : 'missing_in_portal',
+      portal: is2A2B ? b : null,
+      books: is2A2B ? null : b,
+      ...(is2A2B ? { gstr2a: null, gstr2b: b } : {}),
+      ...(isThreeWay ? { gstr2b: null, gstr2a: matched2A } : {}),
       match_type: 'none',
       match_score: 0,
       reason: isDup
-        ? 'Same GSTIN + invoice number appears more than once in purchase register'
-        : 'In purchase register but not on portal — supplier may not have filed',
+        ? `Same GSTIN + invoice number appears more than once in ${is2A2B ? 'GSTR-2B' : 'purchase register'}`
+        : is2A2B
+          ? 'In GSTR-2B only — not present in GSTR-2A'
+          : isThreeWay && matched2A
+            ? 'In GSTR-2A & PR, missing in GSTR-2B'
+            : 'In purchase register but not on portal — supplier may not have filed',
       checks: [...smartChecks(b, opts), ...(isDup ? ['Duplicate in books'] : [])],
       age_months: b.age_months ?? 0,
-      taxable_diff: -b.taxable_value,
-      tax_diff: -b.total_tax,
+      taxable_diff: is2A2B ? b.taxable_value : -b.taxable_value,
+      tax_diff: is2A2B ? b.total_tax : -b.total_tax,
     });
   }
 
-  const count = (s: ReconStatus) => rows.filter((r) => r.status === s).length;
-  const summary: ReconSummary = {
-    total_portal: portal.length,
-    total_books: bookDocs.length,
-    matched: count('matched'),
-    amount_mismatch: count('amount_mismatch'),
-    missing_in_books: count('missing_in_books'),
-    missing_in_portal: count('missing_in_portal'),
-    duplicate: count('duplicate'),
-    suggested: count('suggested'),
-    portal_tax: round2(portal.reduce((s, d) => s + d.total_tax, 0)),
-    books_tax: round2(bookDocs.reduce((s, d) => s + d.total_tax, 0)),
-    matched_tax: round2(rows.filter((r) => r.status === 'matched').reduce((s, r) => s + (r.portal?.total_tax ?? 0), 0)),
-    at_risk_tax: round2(
-      rows
-        .filter((r) => r.portal && r.status !== 'matched')
-        .reduce((s, r) => s + (r.portal?.total_tax ?? 0), 0),
-    ),
-  };
-
-  const vendorMap = new Map<string, VendorSummary>();
-  for (const r of rows) {
-    const doc = r.portal ?? r.books;
-    if (!doc) continue;
-    const key = doc.supplier_gstin || doc.supplier_name || 'UNKNOWN';
-    const v =
-      vendorMap.get(key) ??
-      ({
-        supplier_gstin: doc.supplier_gstin,
-        supplier_name: doc.supplier_name,
-        docs: 0,
-        matched: 0,
-        issues: 0,
-        portal_tax: 0,
-        books_tax: 0,
-        tax_diff: 0,
-      } as VendorSummary);
-    v.docs++;
-    if (r.status === 'matched') v.matched++;
-    else v.issues++;
-    v.portal_tax = round2(v.portal_tax + (r.portal?.total_tax ?? 0));
-    v.books_tax = round2(v.books_tax + (r.books?.total_tax ?? 0));
-    v.tax_diff = round2(v.portal_tax - v.books_tax);
-    if (!v.supplier_name && doc.supplier_name) v.supplier_name = doc.supplier_name;
-    vendorMap.set(key, v);
+  // In 3-way mode, add any remaining GSTR-2A-only documents
+  if (isThreeWay) {
+    for (const d of aux2A) {
+      if (used2A.has(d.id)) continue;
+      pushRow({
+        status: 'only_in_one_source',
+        portal: null,
+        books: null,
+        gstr2a: d,
+        gstr2b: null,
+        match_type: 'none',
+        match_score: 0,
+        reason: 'In GSTR-2A only — missing in both GSTR-2B and Purchase Register',
+        checks: smartChecks(d, opts),
+        age_months: d.age_months ?? 0,
+        taxable_diff: d.taxable_value,
+        tax_diff: d.total_tax,
+      });
+    }
   }
 
-  return { rows, summary, vendors: [...vendorMap.values()].sort((a, b) => b.issues - a.issues) };
+  const { summary, vendors } = summarizeRecon(rows, portal.length, is2A2B ? 0 : rawRight.length);
+  return { rows, summary, vendors, mode };
 }
 
 /** Portal docs still pending in a result — feed into the next recon as carry-forward. */
 export function pendingPortalDocs(result: ReconResult): ReconDoc[] {
+  const pendingStatuses: ReconStatus[] = [
+    'missing_in_books',
+    'amount_mismatch',
+    'date_mismatch',
+    'tax_head_mismatch',
+    'suggested',
+    'only_in_one_source',
+  ];
   return result.rows
-    .filter((r) => r.portal && (r.status === 'missing_in_books' || r.status === 'amount_mismatch' || r.status === 'suggested'))
-    .map((r) => r.portal as ReconDoc);
+    .filter((r) => r.portal && pendingStatuses.includes(r.status))
+    .map((r) => ({ ...(r.portal as ReconDoc), is_carry_forward: true }));
 }

@@ -328,5 +328,58 @@ describe('VyparCraft Full Feature E2E Suite', () => {
       company_id: cid, category: 'Travel', vendor_name: 'Cab', amount: 500, gst_amount: 0, payment_mode: 'cash', expense_date: '2026-12-14',
     });
     assert.equal(lockedRes.status, 403);
+
+    // 10. Advanced GST Recon E2E (3-way mode, session save/reopen, vendor email import)
+    const reconRes = await apiJson<{ summary: { matched: number; minor_diff: number; tax_head_mismatch: number; only_in_one_source: number; cf_total: number } }>(
+      '/gst-recon/run',
+      'POST',
+      {
+        company_id: cid,
+        mode: '2A_vs_2B_vs_PR',
+        period_from: '2026-12',
+        period_to: '2026-12',
+        ignore_amount_diff: true,
+        tolerance: 10,
+        strip_fy_suffix: true,
+        gstr2a_docs: [
+          { source: 'gstr2a', supplier_gstin: '29AABCN5544K1Z7', supplier_name: 'Acme', invoice_no: 'INV/2026-27/001', invoice_date: '2026-12-05', taxable_value: 1000, cgst: 90, sgst: 90 },
+          { source: 'gstr2a', supplier_gstin: '29AABCN5544K1Z7', supplier_name: 'Acme', invoice_no: 'ONLY-2A', invoice_date: '2026-12-07', taxable_value: 500, igst: 90 },
+        ],
+        gstr2b_docs: [
+          { source: 'gstr2b', supplier_gstin: '29AABCN5544K1Z7', supplier_name: 'Acme', invoice_no: 'INV/2026-27/001', invoice_date: '2026-12-05', taxable_value: 1000, cgst: 90, sgst: 90 },
+        ],
+        book_docs: [
+          { source: 'books', supplier_gstin: '29AABCN5544K1Z7', supplier_name: 'Acme', invoice_no: 'inv-1', invoice_date: '2026-12-05', taxable_value: 1000, cgst: 90, sgst: 90 },
+        ],
+      },
+    );
+    assert.equal(reconRes.status, 200);
+    assert.equal(reconRes.data.summary.matched, 1);
+    assert.equal(reconRes.data.summary.only_in_one_source, 1);
+
+    const tplRes = await fetch(`${baseUrl}/gst-recon/vendor-emails/template.xlsx`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ vendors: [{ supplier_gstin: '29AABCN5544K1Z7', supplier_name: 'Acme' }] }),
+    });
+    assert.equal(tplRes.status, 200);
+    const tplBytes = new Uint8Array(await tplRes.arrayBuffer());
+    assert.equal(tplBytes[0], 0x50);
+
+    const impRes = await apiJson<{ ok: boolean; imported: number; skipped: number; vendor_emails: Record<string, string> }>(
+      '/gst-recon/vendor-emails/import',
+      'POST',
+      {
+        company_id: cid,
+        entries: [
+          { supplier_gstin: '29AABCN5544K1Z7', email: 'ap@acme.in' },
+          { supplier_gstin: '29BAD', email: 'not-an-email' },
+        ],
+      },
+    );
+    assert.equal(impRes.status, 200);
+    assert.equal(impRes.data.imported, 1);
+    assert.equal(impRes.data.skipped, 1);
+    assert.equal(impRes.data.vendor_emails['29AABCN5544K1Z7'], 'ap@acme.in');
   });
 });

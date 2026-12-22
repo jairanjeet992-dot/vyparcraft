@@ -247,4 +247,115 @@ describe('matching tiers', () => {
     assert.equal(res.vendors[0].matched, 1);
     assert.equal(res.summary.at_risk_tax, 0);
   });
+
+  it('classifies minor_diff, tax_head_mismatch, and date_mismatch', async () => {
+    const { readXlsTextSheets } = await import('./xlsxReader.ts');
+    const { cleanInvoiceNoForMatch, detectPeriods } = await import('./gstRecon.ts');
+
+    // Minor diff within ₹10 tolerance
+    const rMinor = reconcile(
+      [portal({ invoice_no: 'M-1', invoice_date: '2026-12-05', taxable_value: 1000, cgst: 90, sgst: 90 })],
+      [books({ invoice_no: 'M-1', invoice_date: '2026-12-05', taxable_value: 1004, cgst: 90, sgst: 90 })],
+      { ignore_amount_diff: true, tolerance: 10 },
+    );
+    assert.equal(rMinor.rows[0].status, 'minor_diff');
+    assert.equal(rMinor.summary.match_pct, 100);
+    assert.equal(rMinor.summary.at_risk_tax, 0);
+
+    // Tax-head mismatch (IGST vs CGST+SGST)
+    const rHead = reconcile(
+      [portal({ invoice_no: 'H-1', invoice_date: '2026-12-05', taxable_value: 1000, igst: 180 })],
+      [books({ invoice_no: 'H-1', invoice_date: '2026-12-05', taxable_value: 1000, cgst: 90, sgst: 90 })],
+      { ignore_amount_diff: true, tolerance: 10 },
+    );
+    assert.equal(rHead.rows[0].status, 'tax_head_mismatch');
+    assert.equal(rHead.rows[0].tax_head_diff, true);
+
+    // Date mismatch beyond tolerance
+    const rDate = reconcile(
+      [portal({ invoice_no: 'D-1', invoice_date: '2026-12-01', taxable_value: 1000, igst: 180 })],
+      [books({ invoice_no: 'D-1', invoice_date: '2026-12-10', taxable_value: 1000, igst: 180 })],
+      { ignore_date_diff: true, date_tolerance_days: 2 },
+    );
+    assert.equal(rDate.rows[0].status, 'date_mismatch');
+    assert.equal(rDate.rows[0].date_diff_days, -9);
+
+    // FY suffix stripping toggle
+    assert.equal(
+      cleanInvoiceNoForMatch('INV/2026-27/001', { clean: true, stripFy: true }),
+      cleanInvoiceNoForMatch('inv-1', { clean: true, stripFy: true }),
+    );
+    const rFy = reconcile(
+      [portal({ invoice_no: 'INV/2026-27/001', taxable_value: 500, igst: 90 })],
+      [books({ invoice_no: 'inv-1', taxable_value: 500, igst: 90 })],
+      { strip_fy_suffix: true },
+    );
+    assert.equal(rFy.rows[0].status, 'matched');
+
+    // Invalid calendar date rejected
+    assert.equal(parseDate('2026-02-31'), '');
+
+    // Period detection helper
+    assert.deepEqual(
+      detectPeriods([portal({ invoice_date: '2026-11-10' }), portal({ invoice_date: '2026-12-05' })]),
+      ['2026-11', '2026-12'],
+    );
+
+    // Tally Purchase Register header synonyms
+    const tallyMap = detectColumns(['Supplier Invoice Date', 'Particulars', 'Vch Type', 'Supplier Invoice No.', 'GSTIN/UIN', 'Gross Total']);
+    assert.equal(tallyMap.invoice_date, 0);
+    assert.equal(tallyMap.supplier_name, 1);
+    assert.equal(tallyMap.doc_type, 2);
+    assert.equal(tallyMap.invoice_no, 3);
+    assert.equal(tallyMap.supplier_gstin, 4);
+    assert.equal(tallyMap.total_value, 5);
+
+    // SpreadsheetML .xls parsing
+    const xlsXml = `<?xml version="1.0"?><Workbook><Worksheet ss:Name="PR"><Table><Row><Cell><Data>Invoice No</Data></Cell><Cell><Data>Amount</Data></Cell></Row><Row><Cell><Data>T-10</Data></Cell><Cell><Data>500</Data></Cell></Row></Table></Worksheet></Workbook>`;
+    const xlsSheets = readXlsTextSheets(xlsXml);
+    assert.equal(xlsSheets[0].name, 'PR');
+    assert.deepEqual(xlsSheets[0].rows[1], ['T-10', '500']);
+  });
+
+  it('supports 2A vs 2B, 3-way 2A vs 2B vs PR, toggles, and vendor risk sorting', () => {
+    const d1 = makeDoc({ source: 'gstr2a', supplier_gstin: SUP, supplier_name: 'Low Risk', invoice_no: 'A-1', taxable_value: 1000, igst: 180 });
+    const d2 = makeDoc({ source: 'gstr2a', supplier_gstin: SUP_OTHER_STATE, supplier_name: 'High Risk', invoice_no: 'A-2', taxable_value: 50000, igst: 9000 });
+    const b1 = makeDoc({ source: 'gstr2b', supplier_gstin: SUP, supplier_name: 'Low Risk', invoice_no: 'A-1', taxable_value: 1000, igst: 180 });
+
+    const r2a2b = reconcile([], [], { mode: '2A_vs_2B', gstr2a_docs: [d1, d2], gstr2b_docs: [b1] });
+    assert.equal(r2a2b.summary.matched, 1);
+    assert.equal(r2a2b.summary.only_in_one_source, 1);
+    assert.equal(r2a2b.vendors[0].supplier_name, 'High Risk');
+
+    // 3-way check
+    const pr1 = books({ supplier_gstin: SUP, supplier_name: 'Low Risk', invoice_no: 'A-1', taxable_value: 1000, igst: 180 });
+    const r3 = reconcile([], [pr1], { mode: '2A_vs_2B_vs_PR', gstr2a_docs: [d1, d2], gstr2b_docs: [b1] });
+    assert.equal(r3.summary.matched, 1);
+    assert.equal(r3.summary.only_in_one_source, 1);
+    assert.ok(r3.rows.find((r) => r.status === 'matched')?.gstr2a);
+    assert.ok(r3.rows.find((r) => r.status === 'matched')?.gstr2b);
+
+    // Disable PAN match and suggestions
+    const rNoPan = reconcile(
+      [portal({ invoice_no: 'P-1', taxable_value: 1000, igst: 180 })],
+      [books({ supplier_gstin: SUP_OTHER_STATE, invoice_no: 'P-1', taxable_value: 1000, igst: 180 })],
+      { pan_level_match: false, suggest_matches: false },
+    );
+    assert.equal(rNoPan.summary.matched, 0);
+    assert.equal(rNoPan.summary.missing_in_books, 1);
+    assert.equal(rNoPan.summary.missing_in_portal, 1);
+  });
+
+  it('tracks carry-forward resolved vs still pending counts', () => {
+    const cf1 = portal({ invoice_no: 'CF-1', invoice_date: '2026-09-10', taxable_value: 1000, igst: 180 });
+    const cf2 = portal({ invoice_no: 'CF-2', invoice_date: '2026-09-12', taxable_value: 2000, igst: 360 });
+    const res = reconcile([], [books({ invoice_no: 'CF-1', taxable_value: 1000, igst: 180 })], {
+      carry_forward: [cf1, cf2],
+      current_period: '2026-12',
+    });
+    assert.equal(res.summary.cf_total, 2);
+    assert.equal(res.summary.cf_resolved, 1);
+    assert.equal(res.summary.cf_pending, 1);
+    assert.equal(res.rows.find((r) => r.portal?.invoice_no === 'CF-2')?.age_months, 3);
+  });
 });

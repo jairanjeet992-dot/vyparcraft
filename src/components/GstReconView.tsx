@@ -5,235 +5,152 @@ import {
   Download,
   FileSpreadsheet,
   GitCompare,
-  Mail,
   Printer,
   Save,
-  Send,
-  Settings2,
+  SlidersHorizontal,
   Trash2,
+  Unlink,
   Upload,
 } from 'lucide-react';
 import { api, csvCell, formatINR } from '../api';
 import {
   RECON_FIELDS,
-  findHeaderRow,
-  makeDoc,
-  parseReconFileText,
+  computeItcAvailability,
+  daysBetweenDates,
+  detectPeriods,
   pendingPortalDocs,
   rowsToDocs,
+  summarizeRecon,
   type ColumnMapping,
   type ReconDoc,
   type ReconField,
+  type ReconMode,
   type ReconResult,
   type ReconRow,
   type ReconSource,
   type ReconStatus,
 } from '../../server/gstRecon';
-import { readXlsxSheets } from '../../server/xlsxReader';
+import { ReconDetailModal } from './gst-recon/ReconDetailModal';
+import { VendorFollowUpPanel, type SmtpForm } from './gst-recon/VendorFollowUpPanel';
+import {
+  DEFAULT_SMART_OPTIONS,
+  ITC_CLASS,
+  ITC_LABEL,
+  MODE_OPTIONS,
+  STATUS_CLASS,
+  STATUS_LABEL,
+  buildSampleReconData,
+  downloadBlob,
+  downloadCsv,
+  parseUploadedReconFile,
+  quarterBounds,
+  rememberMapping,
+  type LoadedFile,
+  type PeriodMode,
+  type SessionMeta,
+  type SmartMatchOptions,
+} from './gst-recon/reconUtils';
 
-interface LoadedFile {
-  name: string;
-  source: ReconSource;
-  kind: 'json' | 'delimited' | 'xlsx';
-  headers: string[];
-  header_index: number;
-  mapping: ColumnMapping;
-  rows: string[][];
-  docs: ReconDoc[];
-  warnings: string[];
-}
-
-interface SessionMeta {
-  id: number;
-  name: string;
-  period_from: string;
-  period_to: string;
-  updated_at: string;
-}
-
-const MAPPING_STORE_KEY = 'vyparcraft_recon_mappings';
-const DRAFT_STORE_KEY = 'vyparcraft_recon_draft';
-
-function loadMappingMemory(): Record<string, ColumnMapping> {
-  try {
-    return JSON.parse(localStorage.getItem(MAPPING_STORE_KEY) || '{}') as Record<string, ColumnMapping>;
-  } catch {
-    return {};
-  }
-}
-
-function rememberMapping(headers: string[], mapping: ColumnMapping) {
-  if (headers.length === 0) return;
-  const all = loadMappingMemory();
-  all[headers.join('|')] = mapping;
-  localStorage.setItem(MAPPING_STORE_KEY, JSON.stringify(all));
-}
-
-const STATUS_LABEL: Record<ReconStatus, string> = {
-  matched: 'Matched',
-  amount_mismatch: 'Amount Mismatch',
-  missing_in_books: 'Missing in Books',
-  missing_in_portal: 'Missing in Portal',
-  duplicate: 'Duplicate',
-  suggested: 'Suggested Match',
-};
-
-const STATUS_CLASS: Record<ReconStatus, string> = {
-  matched: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-  amount_mismatch: 'bg-amber-50 text-amber-700 border-amber-200',
-  missing_in_books: 'bg-rose-50 text-rose-700 border-rose-200',
-  missing_in_portal: 'bg-orange-50 text-orange-700 border-orange-200',
-  duplicate: 'bg-purple-50 text-purple-700 border-purple-200',
-  suggested: 'bg-blue-50 text-blue-700 border-blue-200',
-};
-
-async function parseUploadedFile(file: File, source: ReconSource): Promise<LoadedFile> {
-  const memory = loadMappingMemory();
-  if (/\.xlsx$/i.test(file.name)) {
-    const sheets = await readXlsxSheets(await file.arrayBuffer());
-    // Pick the sheet whose headers look most like a GST register.
-    let best: { rows: string[][]; header_index: number; mapping: ColumnMapping; score: number } | null = null;
-    for (const sheet of sheets) {
-      const found = findHeaderRow(sheet.rows);
-      const score = Object.keys(found.mapping).length + sheet.rows.length / 100000;
-      if (!best || score > best.score) best = { rows: sheet.rows, header_index: found.index, mapping: found.mapping, score };
-    }
-    const rows = best?.rows ?? [];
-    const headerIndex = best?.header_index ?? 0;
-    const headers = rows[headerIndex] ?? [];
-    const mapping = memory[headers.join('|')] ?? best?.mapping ?? {};
-    return {
-      name: file.name,
-      source,
-      kind: 'xlsx',
-      headers,
-      header_index: headerIndex,
-      mapping,
-      rows,
-      docs: rowsToDocs(rows, headerIndex, mapping, source, file.name),
-      warnings: mapping.invoice_no === undefined ? [`${file.name}: invoice number column not detected`] : [],
-    };
-  }
-  const text = await file.text();
-  const parsed = parseReconFileText(file.name, text, source);
-  if (parsed.kind === 'delimited' && memory[parsed.headers.join('|')]) {
-    const mapping = memory[parsed.headers.join('|')];
-    return {
-      name: file.name,
-      source,
-      kind: 'delimited',
-      headers: parsed.headers,
-      header_index: parsed.header_index,
-      mapping,
-      rows: parsed.rows,
-      docs: rowsToDocs(parsed.rows, parsed.header_index, mapping, source, file.name),
-      warnings: parsed.warnings,
-    };
-  }
-  return {
-    name: file.name,
-    source,
-    kind: parsed.kind,
-    headers: parsed.headers,
-    header_index: parsed.header_index,
-    mapping: parsed.mapping,
-    rows: parsed.rows,
-    docs: parsed.docs,
-    warnings: parsed.warnings,
-  };
-}
-
-function downloadCsv(filename: string, rows: string[][]) {
-  const csv = '\uFEFF' + rows.map((r) => r.join(',')).join('\n');
-  downloadBlob(filename, new Blob([csv], { type: 'text/csv;charset=utf-8;' }));
-}
-
-function downloadBlob(filename: string, blob: Blob) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
-}
-
-interface SmtpForm {
-  host: string;
-  port: number;
-  security: 'starttls' | 'tls' | 'none';
-  username: string;
-  password: string;
-  has_password: boolean;
-  from_name: string;
-  from_email: string;
-}
-
-const SMTP_PRESET_UI: Record<string, { label: string; host: string; port: number; security: SmtpForm['security']; note: string }> = {
-  gmail: {
-    label: 'Gmail',
-    host: 'smtp.gmail.com',
-    port: 587,
-    security: 'starttls',
-    note: 'Gmail needs an App Password (Google Account → Security → App passwords), not your normal password.',
-  },
-  outlook: {
-    label: 'Outlook / Microsoft 365',
-    host: 'smtp.office365.com',
-    port: 587,
-    security: 'starttls',
-    note: 'Use your full email as username. Some Microsoft 365 tenants disable SMTP AUTH.',
-  },
-  custom: { label: 'Custom SMTP', host: '', port: 587, security: 'starttls', note: '' },
-};
+const DRAFT_STORE_KEY = 'vyparcraft_recon_draft_v2';
 
 export function GstReconView({
   companyId,
+  companyName: defaultCompanyName = '',
+  companyGstin: defaultCompanyGstin = '',
   period,
 }: {
   companyId: number;
+  companyName?: string;
+  companyGstin?: string;
   period: string;
 }) {
-  const [sourceType, setSourceType] = useState<'2B' | '2A' | 'IMS'>('2B');
+  const [companyName, setCompanyName] = useState(defaultCompanyName);
+  const [companyGstin, setCompanyGstin] = useState(defaultCompanyGstin);
+  const [mode, setMode] = useState<ReconMode>('2B_vs_PR');
+  const [periodMode, setPeriodMode] = useState<PeriodMode>('month');
   const [periodFrom, setPeriodFrom] = useState(period);
   const [periodTo, setPeriodTo] = useState(period);
+  const [fyStartYear, setFyStartYear] = useState(() => Number((period || '2026-12').slice(0, 4)));
+  const [quarter, setQuarter] = useState<'Q1' | 'Q2' | 'Q3' | 'Q4'>('Q3');
+  const [smartOpts, setSmartOpts] = useState<SmartMatchOptions>(DEFAULT_SMART_OPTIONS);
+  const [showOptions, setShowOptions] = useState(false);
+
   const [portalFiles, setPortalFiles] = useState<LoadedFile[]>([]);
+  const [gstr2AFiles, setGstr2AFiles] = useState<LoadedFile[]>([]);
   const [bookFiles, setBookFiles] = useState<LoadedFile[]>([]);
   const [useBooks, setUseBooks] = useState(true);
+
   const [result, setResult] = useState<ReconResult | null>(null);
-  const [manual, setManual] = useState<Record<string, 'matched' | 'unmatched'>>({});
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [vendorFilter, setVendorFilter] = useState<string>('ALL');
+  const [itcFilter, setItcFilter] = useState<string>('ALL');
+  const [docTypeFilter, setDocTypeFilter] = useState<string>('ALL');
+  const [cfFilter, setCfFilter] = useState<'ALL' | 'resolved' | 'still_pending'>('ALL');
+  const [sortBy, setSortBy] = useState<'default' | 'biggest_diff' | 'date_desc' | 'date_asc'>('default');
   const [search, setSearch] = useState('');
+  const [selectedRowId, setSelectedRowId] = useState<string | null>(null);
+
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [sessions, setSessions] = useState<SessionMeta[]>([]);
   const [sessionName, setSessionName] = useState('');
   const [sessionId, setSessionId] = useState<number | undefined>(undefined);
   const [carryFromId, setCarryFromId] = useState<string>('');
-  const [mappingFileIdx, setMappingFileIdx] = useState<string>('');
+  const [mappingFileKey, setMappingFileKey] = useState<string>('');
   const [vendorEmails, setVendorEmails] = useState<Record<string, string>>({});
   const [smtp, setSmtp] = useState<SmtpForm>({
     host: '', port: 587, security: 'starttls', username: '', password: '', has_password: false, from_name: '', from_email: '',
   });
-  const [smtpPreset, setSmtpPreset] = useState<string>('gmail');
-  const [showSmtp, setShowSmtp] = useState(false);
-  const [emailBusy, setEmailBusy] = useState(false);
-  const [emailNotice, setEmailNotice] = useState('');
-  const [sendOutcomes, setSendOutcomes] = useState<Array<{ supplier_gstin: string; email: string; ok: boolean; error?: string }>>([]);
   const restoredDraft = useRef(false);
 
+  useEffect(() => {
+    if (defaultCompanyName && !companyName) setCompanyName(defaultCompanyName);
+  }, [defaultCompanyName, companyName]);
+
+  useEffect(() => {
+    if (defaultCompanyGstin && !companyGstin) setCompanyGstin(defaultCompanyGstin);
+  }, [defaultCompanyGstin, companyGstin]);
+
   const portalDocs = useMemo(() => portalFiles.flatMap((f) => f.docs), [portalFiles]);
+  const gstr2ADocs = useMemo(() => gstr2AFiles.flatMap((f) => f.docs), [gstr2AFiles]);
   const bookDocs = useMemo(() => bookFiles.flatMap((f) => f.docs), [bookFiles]);
-  const warnings = useMemo(
-    () => [...portalFiles, ...bookFiles].flatMap((f) => f.warnings),
-    [portalFiles, bookFiles],
+
+  const is2A2B = mode === '2A_vs_2B';
+  const isThreeWay = mode === '2A_vs_2B_vs_PR';
+
+  // Period mismatch warnings at upload time (still allows proceeding!)
+  const periodWarnings = useMemo(() => {
+    const pFrom = periodFrom.slice(0, 7);
+    const pTo = periodTo.slice(0, 7);
+    if (!pFrom || !pTo) return [];
+    const checks: Array<{ label: string; docs: ReconDoc[] }> = [
+      { label: isThreeWay ? 'GSTR-2B' : is2A2B ? 'GSTR-2B' : 'Portal', docs: portalDocs },
+      ...(is2A2B || isThreeWay ? [{ label: 'GSTR-2A', docs: gstr2ADocs }] : []),
+      ...(!is2A2B ? [{ label: 'Purchase Register', docs: bookDocs }] : []),
+    ];
+    const msgs: string[] = [];
+    for (const c of checks) {
+      if (c.docs.length === 0) continue;
+      const found = detectPeriods(c.docs);
+      const out = found.filter((p) => p < pFrom || p > pTo);
+      if (out.length > 0) {
+        msgs.push(`${c.label} file contains dates from ${out.join(', ')}, outside selected period (${pFrom} to ${pTo}). You can still proceed.`);
+      }
+    }
+    return msgs;
+  }, [portalDocs, gstr2ADocs, bookDocs, periodFrom, periodTo, is2A2B, isThreeWay]);
+
+  const fileWarnings = useMemo(
+    () => [...portalFiles, ...gstr2AFiles, ...bookFiles].flatMap((f) => f.warnings),
+    [portalFiles, gstr2AFiles, bookFiles],
   );
+  const warnings = [...fileWarnings, ...periodWarnings];
 
   const refreshSessions = useCallback(async () => {
     try {
       setSessions(await api.listReconSessions(companyId));
     } catch {
-      // sessions are optional; ignore when API is unavailable
+      // optional
     }
   }, [companyId]);
 
@@ -241,7 +158,6 @@ export function GstReconView({
     void refreshSessions();
   }, [refreshSessions]);
 
-  // Load saved SMTP settings + remembered vendor emails.
   useEffect(() => {
     api
       .getReconEmailSettings(companyId)
@@ -261,35 +177,59 @@ export function GstReconView({
       if (!raw) return;
       const draft = JSON.parse(raw) as {
         result?: ReconResult;
-        manual?: Record<string, 'matched' | 'unmatched'>;
+        mode?: ReconMode;
         periodFrom?: string;
         periodTo?: string;
+        smartOpts?: SmartMatchOptions;
       };
       if (draft.result) setResult(draft.result);
-      if (draft.manual) setManual(draft.manual);
+      if (draft.mode) setMode(draft.mode);
       if (draft.periodFrom) setPeriodFrom(draft.periodFrom);
       if (draft.periodTo) setPeriodTo(draft.periodTo);
+      if (draft.smartOpts) setSmartOpts({ ...DEFAULT_SMART_OPTIONS, ...draft.smartOpts });
     } catch {
       // ignore corrupt draft
     }
   }, []);
 
-  // Auto-save draft whenever the result changes.
   useEffect(() => {
     if (!result) return;
-    localStorage.setItem(DRAFT_STORE_KEY, JSON.stringify({ result, manual, periodFrom, periodTo }));
-  }, [result, manual, periodFrom, periodTo]);
+    try {
+      localStorage.setItem(DRAFT_STORE_KEY, JSON.stringify({ result, mode, periodFrom, periodTo, smartOpts }));
+    } catch {
+      // ignore quota errors
+    }
+  }, [result, mode, periodFrom, periodTo, smartOpts]);
 
-  const handleFiles = async (files: FileList | null, source: ReconSource) => {
+  const applyPeriodMode = (nextMode: PeriodMode) => {
+    setPeriodMode(nextMode);
+    if (nextMode === 'month') {
+      const ym = periodFrom.slice(0, 7) || period;
+      setPeriodFrom(ym);
+      setPeriodTo(ym);
+    } else if (nextMode === 'quarter') {
+      const b = quarterBounds(fyStartYear, quarter);
+      setPeriodFrom(b.from);
+      setPeriodTo(b.to);
+    } else {
+      const ym = periodFrom.slice(0, 7) || period;
+      setPeriodFrom(`${ym}-01`);
+      setPeriodTo(`${ym}-28`);
+    }
+  };
+
+  const handleFiles = async (files: FileList | null, target: 'portal' | 'gstr2a' | 'books') => {
     if (!files || files.length === 0) return;
     setBusy(true);
     setError('');
     try {
+      const src: ReconSource = target === 'gstr2a' ? 'gstr2a' : target === 'books' ? 'books' : 'gstr2b';
       const loaded: LoadedFile[] = [];
       for (const file of Array.from(files)) {
-        loaded.push(await parseUploadedFile(file, source));
+        loaded.push(await parseUploadedReconFile(file, src));
       }
-      if (source === 'portal') setPortalFiles((prev) => [...prev, ...loaded]);
+      if (target === 'portal') setPortalFiles((prev) => [...prev, ...loaded]);
+      else if (target === 'gstr2a') setGstr2AFiles((prev) => [...prev, ...loaded]);
       else setBookFiles((prev) => [...prev, ...loaded]);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not read file');
@@ -298,7 +238,7 @@ export function GstReconView({
     }
   };
 
-  const updateMapping = (source: ReconSource, fileIdx: number, field: ReconField, col: string) => {
+  const updateMapping = (target: 'portal' | 'gstr2a' | 'books', fileIdx: number, field: ReconField, col: string) => {
     const apply = (list: LoadedFile[]) =>
       list.map((f, i) => {
         if (i !== fileIdx) return f;
@@ -308,8 +248,118 @@ export function GstReconView({
         rememberMapping(f.headers, mapping);
         return { ...f, mapping, docs: rowsToDocs(f.rows, f.header_index, mapping, f.source, f.name) };
       });
-    if (source === 'portal') setPortalFiles(apply);
+    if (target === 'portal') setPortalFiles(apply);
+    else if (target === 'gstr2a') setGstr2AFiles(apply);
     else setBookFiles(apply);
+  };
+
+  // Recompute summary & vendor totals cleanly whenever rows change due to manual review actions
+  const updateRows = (nextRows: ReconRow[]) => {
+    setResult((prev) => {
+      if (!prev) return prev;
+      const { summary, vendors } = summarizeRecon(nextRows, prev.summary.total_portal, prev.summary.total_books);
+      return { ...prev, rows: nextRows, summary, vendors };
+    });
+  };
+
+  const acceptSuggestion = (rowId: string) => {
+    if (!result) return;
+    const nextRows = result.rows.map((r) => {
+      if (r.id !== rowId) return r;
+      const next: ReconRow = {
+        ...r,
+        status: 'matched',
+        match_type: 'manual',
+        match_score: 100,
+        reason: 'Suggested match accepted by user',
+        ims: r.portal ? { action: 'accept', reason: 'Confirmed by user' } : r.ims,
+        carry_forward_status: r.is_carry_forward ? 'resolved' : undefined,
+      };
+      next.itc_availability = computeItcAvailability(next);
+      return next;
+    });
+    updateRows(nextRows);
+  };
+
+  const splitRowIntoUnmatched = (rowId: string, reasonTag: string) => {
+    if (!result) return;
+    const nextRows: ReconRow[] = [];
+    for (const r of result.rows) {
+      if (r.id !== rowId) {
+        nextRows.push(r);
+        continue;
+      }
+      if (r.portal && r.books) {
+        const pRow: ReconRow = {
+          ...r,
+          id: `${r.id}-p-${Date.now()}`,
+          status: 'missing_in_books',
+          books: null,
+          match_type: 'none',
+          match_score: 0,
+          reason: `${reasonTag} — moved to Missing in PR`,
+          taxable_diff: r.portal.taxable_value,
+          tax_diff: r.portal.total_tax,
+          date_diff_days: 0,
+          tax_head_diff: false,
+          ims: { action: 'pending', reason: reasonTag },
+          carry_forward_status: r.is_carry_forward ? 'still_pending' : undefined,
+        };
+        pRow.itc_availability = computeItcAvailability(pRow);
+
+        const bRow: ReconRow = {
+          ...r,
+          id: `${r.id}-b-${Date.now()}`,
+          status: 'missing_in_portal',
+          portal: null,
+          gstr2a: null,
+          gstr2b: null,
+          match_type: 'none',
+          match_score: 0,
+          reason: `${reasonTag} — moved to Missing in 2A/2B`,
+          taxable_diff: -r.books.taxable_value,
+          tax_diff: -r.books.total_tax,
+          date_diff_days: 0,
+          tax_head_diff: false,
+          is_carry_forward: false,
+          carry_forward_status: undefined,
+          ims: { action: 'na', reason: 'Not on portal' },
+        };
+        bRow.itc_availability = computeItcAvailability(bRow);
+        nextRows.push(pRow, bRow);
+      } else {
+        nextRows.push(r);
+      }
+    }
+    updateRows(nextRows);
+  };
+
+  const manualLinkRows = (portalRowId: string, bookRowId: string) => {
+    if (!result) return;
+    const pRow = result.rows.find((r) => r.id === portalRowId);
+    const bRow = result.rows.find((r) => r.id === bookRowId);
+    if (!pRow?.portal || !bRow?.books) return;
+    const p = pRow.portal;
+    const b = bRow.books;
+    const merged: ReconRow = {
+      ...pRow,
+      id: `manual-${Date.now()}`,
+      status: 'matched',
+      portal: p,
+      books: b,
+      match_type: 'manual',
+      match_score: 100,
+      reason: 'Manually matched by user',
+      taxable_diff: Math.round((p.taxable_value - b.taxable_value) * 100) / 100,
+      tax_diff: Math.round((p.total_tax - b.total_tax) * 100) / 100,
+      date_diff_days: daysBetweenDates(p.invoice_date, b.invoice_date),
+      tax_head_diff: false,
+      ims: { action: 'accept', reason: 'Manually matched by user' },
+      carry_forward_status: pRow.is_carry_forward ? 'resolved' : undefined,
+    };
+    merged.itc_availability = computeItcAvailability(merged);
+    const nextRows = [merged, ...result.rows.filter((r) => r.id !== portalRowId && r.id !== bookRowId)];
+    updateRows(nextRows);
   };
 
   const runRecon = async () => {
@@ -317,22 +367,34 @@ export function GstReconView({
     setError('');
     try {
       let carryForward: ReconDoc[] = [];
+      let carryForwardFrom = '';
       if (carryFromId) {
-        const prev = await api.getReconSession(Number(carryFromId));
+        const prev = await api.getReconSession(Number(carryFromId), companyId);
+        carryForwardFrom = prev.name;
         const prevResult = (prev.payload as { result?: ReconResult }).result;
         if (prevResult) carryForward = pendingPortalDocs(prevResult);
       }
       const res = await api.runGstRecon({
         company_id: companyId,
+        company_gstin: companyGstin,
+        mode,
         period_from: periodFrom,
         period_to: periodTo,
-        portal_docs: portalDocs,
-        book_docs: bookDocs,
-        use_vyparcraft_books: useBooks,
+        portal_docs: is2A2B || isThreeWay ? undefined : portalDocs,
+        gstr2a_docs: is2A2B || isThreeWay ? gstr2ADocs : undefined,
+        gstr2b_docs: is2A2B || isThreeWay ? portalDocs : undefined,
+        book_docs: is2A2B ? undefined : bookDocs,
+        use_vyparcraft_books: is2A2B ? false : useBooks,
         carry_forward: carryForward,
+        carry_forward_from: carryForwardFrom,
+        ...smartOpts,
       });
       setResult(res);
-      setManual({});
+      setStatusFilter('ALL');
+      setVendorFilter('ALL');
+      setItcFilter('ALL');
+      setDocTypeFilter('ALL');
+      setCfFilter('ALL');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Reconciliation failed');
     } finally {
@@ -341,104 +403,67 @@ export function GstReconView({
   };
 
   const loadSample = () => {
-    const sup = '29AABCN5544K1Z7';
-    const samplePortal: LoadedFile = {
-      name: 'sample-portal.json',
-      source: 'portal',
-      kind: 'json',
-      headers: [],
-      header_index: 0,
-      mapping: {},
-      rows: [],
-      warnings: [],
-      docs: [
-        makeDoc({ source: 'portal', supplier_gstin: sup, supplier_name: 'Acme Traders', invoice_no: 'INV/001', invoice_date: `${period}-05`, taxable_value: 10000, cgst: 900, sgst: 900 }),
-        makeDoc({ source: 'portal', supplier_gstin: sup, supplier_name: 'Acme Traders', invoice_no: 'INV-002', invoice_date: `${period}-08`, taxable_value: 5000, igst: 900 }),
-        makeDoc({ source: 'portal', supplier_gstin: '27AAKCS1234F1Z2', supplier_name: 'Sharma Enterprises', invoice_no: 'SE-77', invoice_date: `${period}-11`, taxable_value: 20000, igst: 3600 }),
-      ],
-    };
-    const sampleBooks: LoadedFile = {
-      name: 'sample-register.csv',
-      source: 'books',
-      kind: 'delimited',
-      headers: [],
-      header_index: 0,
-      mapping: {},
-      rows: [],
-      warnings: [],
-      docs: [
-        makeDoc({ source: 'books', supplier_gstin: sup, supplier_name: 'Acme Traders', invoice_no: 'inv-1', invoice_date: `${period}-05`, taxable_value: 10000, cgst: 900, sgst: 900 }),
-        makeDoc({ source: 'books', supplier_gstin: sup, supplier_name: 'Acme Traders', invoice_no: 'INV-002', invoice_date: `${period}-08`, taxable_value: 4500, igst: 810 }),
-      ],
-    };
-    setPortalFiles([samplePortal]);
-    setBookFiles([sampleBooks]);
+    const sample = buildSampleReconData(periodFrom.slice(0, 7) || period, companyGstin || '29AAAPL1234C1Z5');
+    setPortalFiles([sample.portal2B]);
+    setGstr2AFiles([sample.portal2A]);
+    setBookFiles([sample.books]);
     setUseBooks(false);
+    if (!companyGstin) setCompanyGstin('29AAAPL1234C1Z5');
   };
-
-  const effectiveStatus = (row: ReconRow): ReconStatus =>
-    manual[row.id] === 'matched' ? 'matched' : manual[row.id] === 'unmatched' ? 'missing_in_books' : row.status;
 
   const visibleRows = useMemo(() => {
     if (!result) return [];
-    return result.rows.filter((r) => {
-      const st = manual[r.id] === 'matched' ? 'matched' : manual[r.id] === 'unmatched' ? 'missing_in_books' : r.status;
-      if (statusFilter !== 'ALL' && st !== statusFilter) return false;
-      const doc = r.portal ?? r.books;
+    const filtered = result.rows.filter((r) => {
+      const doc = r.portal ?? r.books ?? r.gstr2a ?? r.gstr2b;
+      if (statusFilter === 'CREDIT_DEBIT_NOTES') {
+        if (!doc || doc.doc_type === 'invoice') return false;
+      } else if (statusFilter !== 'ALL' && r.status !== statusFilter) {
+        return false;
+      }
       if (vendorFilter !== 'ALL' && (doc?.supplier_gstin || '') !== vendorFilter) return false;
-      if (search) {
-        const hay = `${doc?.invoice_no} ${doc?.supplier_name} ${doc?.supplier_gstin} ${r.books?.invoice_no ?? ''}`.toLowerCase();
+      if (itcFilter !== 'ALL' && r.itc_availability !== itcFilter) return false;
+      if (docTypeFilter !== 'ALL' && (doc?.doc_type || 'invoice') !== docTypeFilter) return false;
+      if (cfFilter !== 'ALL' && r.carry_forward_status !== cfFilter) return false;
+      if (search.trim()) {
+        const hay = `${doc?.invoice_no} ${doc?.supplier_name} ${doc?.supplier_gstin} ${r.books?.invoice_no ?? ''} ${r.gstr2a?.invoice_no ?? ''} ${r.reason}`.toLowerCase();
         if (!hay.includes(search.toLowerCase())) return false;
       }
       return true;
     });
-  }, [result, statusFilter, vendorFilter, search, manual]);
+    if (sortBy === 'biggest_diff') {
+      return [...filtered].sort((a, b) => Math.abs(b.tax_diff) + Math.abs(b.taxable_diff) - (Math.abs(a.tax_diff) + Math.abs(a.taxable_diff)));
+    }
+    if (sortBy === 'date_desc' || sortBy === 'date_asc') {
+      return [...filtered].sort((a, b) => {
+        const da = (a.portal ?? a.books ?? a.gstr2a ?? a.gstr2b)?.invoice_date || '';
+        const db = (b.portal ?? b.books ?? b.gstr2a ?? b.gstr2b)?.invoice_date || '';
+        return sortBy === 'date_desc' ? db.localeCompare(da) : da.localeCompare(db);
+      });
+    }
+    return filtered;
+  }, [result, statusFilter, vendorFilter, itcFilter, docTypeFilter, cfFilter, search, sortBy]);
 
-  const exportRows = (rows: ReconRow[], filename: string) => {
+  const exportRowsCsv = (rows: ReconRow[], filename: string) => {
     const header = [
-      'Status', 'Supplier', 'Supplier GSTIN', 'Portal Invoice', 'Portal Date', 'Portal Taxable', 'Portal Tax',
-      'Book Invoice', 'Book Date', 'Book Taxable', 'Book Tax', 'Tax Diff', 'Match', 'Score', 'IMS Suggestion',
-      'IMS Reason', 'Age (months)', 'Reason', 'Checks',
+      'Status', 'Supplier', 'Supplier GSTIN', 'Doc Type', 'Portal Invoice', 'Portal Date', 'Portal Taxable', 'Portal Tax',
+      'Book Invoice', 'Book Date', 'Book Taxable', 'Book Tax', 'Tax Diff', 'Date Diff (days)', 'ITC Availability',
+      'Match', 'Score', 'IMS Suggestion', 'Carry Forward', 'Age (months)', 'Reason', 'Checks',
     ].map(csvCell);
-    const body = rows.map((r) =>
-      [
-        STATUS_LABEL[effectiveStatus(r)],
-        r.portal?.supplier_name || r.books?.supplier_name || '',
-        r.portal?.supplier_gstin || r.books?.supplier_gstin || '',
-        r.portal?.invoice_no ?? '',
-        r.portal?.invoice_date ?? '',
-        r.portal?.taxable_value ?? '',
-        r.portal?.total_tax ?? '',
-        r.books?.invoice_no ?? '',
-        r.books?.invoice_date ?? '',
-        r.books?.taxable_value ?? '',
-        r.books?.total_tax ?? '',
-        r.tax_diff,
-        r.match_type,
-        r.match_score,
-        r.ims.action,
-        r.ims.reason,
-        r.age_months,
-        r.reason,
-        r.checks.join('; '),
-      ].map(csvCell),
-    );
+    const body = rows.map((r) => {
+      const p = r.portal ?? r.gstr2b ?? r.gstr2a;
+      const b = r.books;
+      return [
+        STATUS_LABEL[r.status], p?.supplier_name || b?.supplier_name || '', p?.supplier_gstin || b?.supplier_gstin || '',
+        (p?.doc_type || b?.doc_type || 'invoice').replace('_', ' '),
+        p?.invoice_no ?? '', p?.invoice_date ?? '', p?.taxable_value ?? '', p?.total_tax ?? '',
+        b?.invoice_no ?? '', b?.invoice_date ?? '', b?.taxable_value ?? '', b?.total_tax ?? '',
+        r.tax_diff, r.date_diff_days, ITC_LABEL[r.itc_availability],
+        r.match_type, r.match_score, r.ims.action,
+        r.is_carry_forward ? (r.carry_forward_status === 'resolved' ? 'Resolved' : 'Pending') : '',
+        r.age_months, r.reason, r.checks.join('; '),
+      ].map(csvCell);
+    });
     downloadCsv(filename, [header, ...body]);
-  };
-
-  const vendorRows = (gstin: string) =>
-    (result?.rows ?? []).filter((r) => (r.portal?.supplier_gstin || r.books?.supplier_gstin || '') === gstin);
-
-  const emailVendor = (gstin: string, name: string) => {
-    const rows = vendorRows(gstin).filter((r) => effectiveStatus(r) !== 'matched');
-    const lines = rows.map(
-      (r) =>
-        `- ${r.portal?.invoice_no || r.books?.invoice_no || ''} (${r.portal?.invoice_date || r.books?.invoice_date || ''}): ${STATUS_LABEL[effectiveStatus(r)]} — ${r.reason}`,
-    );
-    const body = encodeURIComponent(
-      `Dear ${name || 'Sir/Madam'},\n\nGST reconciliation for ${periodFrom} to ${periodTo} shows the following differences for GSTIN ${gstin}. Please check and correct/amend in your GSTR-1 so our ITC matches.\n\n${lines.join('\n') || 'No differences.'}\n\nRegards`,
-    );
-    window.location.href = `mailto:?subject=${encodeURIComponent(`GST reconciliation differences — ${gstin}`)}&body=${body}`;
   };
 
   const exportExcel = async (kind: 'full' | 'mismatches' | 'vendor' | 'all_vendors', vendorGstin?: string) => {
@@ -448,13 +473,14 @@ export function GstReconView({
     try {
       const { blob, filename } = await api.exportReconExcel({
         company_id: companyId,
+        company_name: companyName,
+        company_gstin: companyGstin,
         kind,
         vendor_gstin: vendorGstin,
         result,
-        manual,
         period_from: periodFrom,
         period_to: periodTo,
-        source_type: sourceType,
+        source_type: MODE_OPTIONS.find((m) => m.id === mode)?.label,
       });
       downloadBlob(filename, blob);
     } catch (e) {
@@ -464,75 +490,9 @@ export function GstReconView({
     }
   };
 
-  const applySmtpPreset = (key: string) => {
-    setSmtpPreset(key);
-    const preset = SMTP_PRESET_UI[key];
-    if (preset && key !== 'custom') {
-      setSmtp((prev) => ({ ...prev, host: preset.host, port: preset.port, security: preset.security }));
-    }
-  };
-
-  const saveSmtp = async () => {
-    setEmailBusy(true);
-    setError('');
-    setEmailNotice('');
-    try {
-      const saved = await api.saveReconEmailSettings({ company_id: companyId, ...smtp });
-      setSmtp((prev) => ({ ...prev, password: '', has_password: saved.has_password }));
-      setEmailNotice('SMTP settings saved. Use "Send test email" to verify.');
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not save SMTP settings');
-    } finally {
-      setEmailBusy(false);
-    }
-  };
-
-  const testSmtp = async () => {
-    setEmailBusy(true);
-    setError('');
-    setEmailNotice('');
-    try {
-      const res = await api.testReconEmail(companyId);
-      setEmailNotice(`Test email sent to ${res.to}. Check the inbox (and spam folder).`);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Test email failed');
-    } finally {
-      setEmailBusy(false);
-    }
-  };
-
-  const sendVendorReports = async (vendors: Array<{ supplier_gstin: string; email: string }>) => {
-    if (!result || vendors.length === 0) return;
-    setEmailBusy(true);
-    setError('');
-    setEmailNotice('');
-    try {
-      const res = await api.sendVendorEmails({
-        company_id: companyId,
-        result,
-        manual,
-        period_from: periodFrom,
-        period_to: periodTo,
-        source_type: sourceType,
-        vendors,
-      });
-      setSendOutcomes(res.outcomes);
-      setEmailNotice(`Vendor emails: ${res.sent} sent, ${res.failed} failed. Each email has that vendor's Excel report attached.`);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Vendor email sending failed');
-    } finally {
-      setEmailBusy(false);
-    }
-  };
-
-  const vendorsWithEmail = () =>
-    (result?.vendors ?? [])
-      .filter((v) => v.issues > 0 && (vendorEmails[v.supplier_gstin] || '').includes('@'))
-      .map((v) => ({ supplier_gstin: v.supplier_gstin, email: vendorEmails[v.supplier_gstin].trim() }));
-
   const saveSession = async () => {
     if (!result) return;
-    const name = sessionName.trim() || `Recon ${periodFrom} to ${periodTo}`;
+    const name = sessionName.trim() || `${MODE_OPTIONS.find((m) => m.id === mode)?.label} (${periodFrom} to ${periodTo})`;
     setBusy(true);
     try {
       const saved = await api.saveReconSession({
@@ -541,7 +501,7 @@ export function GstReconView({
         name,
         period_from: periodFrom,
         period_to: periodTo,
-        payload: { result, manual, sourceType, useBooks, portalDocs, bookDocs },
+        payload: { result, mode, companyName, companyGstin, smartOpts, useBooks, periodMode },
       });
       setSessionId(saved.id);
       setSessionName(name);
@@ -556,15 +516,21 @@ export function GstReconView({
   const loadSession = async (id: number) => {
     setBusy(true);
     try {
-      const s = await api.getReconSession(id);
+      const s = await api.getReconSession(id, companyId);
       const p = s.payload as {
         result?: ReconResult;
-        manual?: Record<string, 'matched' | 'unmatched'>;
-        sourceType?: '2B' | '2A' | 'IMS';
+        mode?: ReconMode;
+        companyName?: string;
+        companyGstin?: string;
+        smartOpts?: SmartMatchOptions;
+        periodMode?: PeriodMode;
       };
       if (p.result) setResult(p.result);
-      setManual(p.manual ?? {});
-      if (p.sourceType) setSourceType(p.sourceType);
+      if (p.mode) setMode(p.mode);
+      if (p.companyName) setCompanyName(p.companyName);
+      if (p.companyGstin !== undefined) setCompanyGstin(p.companyGstin);
+      if (p.smartOpts) setSmartOpts({ ...DEFAULT_SMART_OPTIONS, ...p.smartOpts });
+      if (p.periodMode) setPeriodMode(p.periodMode);
       setPeriodFrom(s.period_from || periodFrom);
       setPeriodTo(s.period_to || periodTo);
       setSessionId(s.id);
@@ -576,161 +542,314 @@ export function GstReconView({
     }
   };
 
-  const fileList = (files: LoadedFile[], source: ReconSource) => (
+  const fileList = (files: LoadedFile[], target: 'portal' | 'gstr2a' | 'books') => (
     <div className="space-y-1.5">
-      {files.map((f, i) => (
-        <div key={`${f.name}-${i}`} className="flex flex-wrap items-center gap-2 text-xs bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
-          <span className="font-medium text-slate-800">{f.name}</span>
-          <span className="text-slate-500">{f.docs.length} documents</span>
-          {f.headers.length > 0 && (
+      {files.map((f, i) => {
+        const key = `${target}-${i}`;
+        const mappedCount = Object.keys(f.mapping).length;
+        return (
+          <div key={`${f.name}-${i}`} className="flex flex-wrap items-center gap-2 text-xs bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+            <span className="font-medium text-slate-800">{f.name}</span>
+            <span className="text-slate-500">{f.docs.length} docs</span>
+            {f.headers.length > 0 && (
+              <button
+                type="button"
+                className="text-blue-600 font-semibold hover:underline cursor-pointer"
+                onClick={() => setMappingFileKey(mappingFileKey === key ? '' : key)}
+              >
+                Map columns ({mappedCount} detected)
+              </button>
+            )}
             <button
               type="button"
-              className="text-blue-600 font-semibold hover:underline cursor-pointer"
-              onClick={() => setMappingFileIdx(mappingFileIdx === `${source}-${i}` ? '' : `${source}-${i}`)}
+              aria-label={`Remove ${f.name}`}
+              className="ml-auto text-rose-600 hover:text-rose-800 cursor-pointer"
+              onClick={() =>
+                target === 'portal'
+                  ? setPortalFiles(portalFiles.filter((_, j) => j !== i))
+                  : target === 'gstr2a'
+                    ? setGstr2AFiles(gstr2AFiles.filter((_, j) => j !== i))
+                    : setBookFiles(bookFiles.filter((_, j) => j !== i))
+              }
             >
-              Column mapping
+              <Trash2 className="w-3.5 h-3.5" />
             </button>
-          )}
-          <button
-            type="button"
-            className="ml-auto text-rose-600 hover:text-rose-800 cursor-pointer"
-            onClick={() =>
-              source === 'portal'
-                ? setPortalFiles(portalFiles.filter((_, j) => j !== i))
-                : setBookFiles(bookFiles.filter((_, j) => j !== i))
-            }
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-          </button>
-          {mappingFileIdx === `${source}-${i}` && (
-            <div className="w-full grid grid-cols-2 md:grid-cols-3 gap-2 pt-2">
-              {RECON_FIELDS.map(({ field, label }) => (
-                <label key={field} className="flex flex-col gap-1 text-[11px] text-slate-600">
-                  {label}
-                  <select
-                    value={f.mapping[field] ?? ''}
-                    onChange={(e) => updateMapping(source, i, field, e.target.value)}
-                    className="border border-slate-300 rounded-md px-2 py-1.5 bg-white text-xs"
-                  >
-                    <option value="">— not mapped —</option>
-                    {f.headers.map((h, hi) => (
-                      <option key={hi} value={hi}>
-                        {h || `Column ${hi + 1}`}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              ))}
-              <p className="col-span-full text-[11px] text-slate-400">
-                Mapping is remembered for files with the same column layout.
-              </p>
-            </div>
-          )}
-        </div>
-      ))}
+            {mappingFileKey === key && (
+              <div className="w-full grid grid-cols-2 md:grid-cols-4 gap-2 pt-2 border-t border-slate-200 mt-1">
+                {RECON_FIELDS.map(({ field, label }) => (
+                  <label key={field} className="flex flex-col gap-1 text-[11px] text-slate-600">
+                    {label}
+                    <select
+                      value={f.mapping[field] ?? ''}
+                      onChange={(e) => updateMapping(target, i, field, e.target.value)}
+                      className="border border-slate-300 rounded-md px-2 py-1 bg-white text-xs"
+                    >
+                      <option value="">— not mapped —</option>
+                      {f.headers.map((h, hi) => (
+                        <option key={hi} value={hi}>
+                          {h || `Column ${hi + 1}`}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ))}
+                <p className="col-span-full text-[11px] text-slate-400">
+                  Changes apply immediately and are remembered for future uploads with the same columns.
+                </p>
+              </div>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 
   const summary = result?.summary;
+  const selectedRow = selectedRowId ? result?.rows.find((r) => r.id === selectedRowId) ?? null : null;
+  const canRun = is2A2B
+    ? gstr2ADocs.length > 0 || portalDocs.length > 0
+    : isThreeWay
+      ? gstr2ADocs.length > 0 || portalDocs.length > 0
+      : portalDocs.length > 0;
 
   return (
     <div className="space-y-4">
-      <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+      {/* 1. Create / Configure Reconciliation */}
+      <div className="no-print bg-white rounded-xl border border-slate-200 p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h3 className="font-semibold text-slate-800">GST Reconciliation — 2A / 2B / IMS vs Purchase Register</h3>
+            <h3 className="font-bold text-slate-900 text-base">GST Reconciliation</h3>
             <p className="text-xs text-slate-500">
-              Upload portal JSON / Excel / CSV (multiple files, any layout) and your purchase register, or use
-              VyparCraft purchases. 100% offline — files never leave this device.
+              Compare GSTR-2A / 2B / IMS with your Purchase Register (including Tally exports) to protect Input Tax Credit. 100% offline.
             </p>
           </div>
-          <div className="flex items-center gap-2 text-xs">
-            {(['2B', '2A', 'IMS'] as const).map((t) => (
+          <div className="flex flex-wrap gap-1.5 text-xs">
+            {MODE_OPTIONS.map((opt) => (
               <button
-                key={t}
+                key={opt.id}
                 type="button"
-                onClick={() => setSourceType(t)}
-                className={`px-3 py-1.5 rounded-md font-semibold cursor-pointer ${sourceType === t ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600'}`}
+                title={opt.desc}
+                onClick={() => setMode(opt.id)}
+                className={`px-3 py-1.5 rounded-md font-semibold cursor-pointer transition-colors ${
+                  mode === opt.id ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
               >
-                GSTR-{t}
+                {opt.label}
               </button>
             ))}
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div className="space-y-2">
-            <label className="flex items-center justify-center gap-2 border-2 border-dashed border-slate-300 hover:border-rose-400 rounded-xl px-4 py-5 cursor-pointer text-sm text-slate-600">
-              <Upload className="w-4 h-4 text-rose-600" />
-              Portal files (GSTR-{sourceType} JSON / Excel / CSV)
+        {/* Company, GSTIN & Period */}
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
+          <label className="flex flex-col gap-1 text-slate-600">
+            Company name
+            <input value={companyName} onChange={(e) => setCompanyName(e.target.value)} placeholder="Your business name" className="border border-slate-300 rounded-lg px-2.5 py-2 bg-white" />
+          </label>
+          <label className="flex flex-col gap-1 text-slate-600">
+            GSTIN (optional)
+            <input value={companyGstin} onChange={(e) => setCompanyGstin(e.target.value.toUpperCase())} placeholder="29AAAPL1234C1Z5" className="border border-slate-300 rounded-lg px-2.5 py-2 bg-white font-mono" />
+          </label>
+          <label className="flex flex-col gap-1 text-slate-600">
+            Period type
+            <select value={periodMode} onChange={(e) => applyPeriodMode(e.target.value as PeriodMode)} className="border border-slate-300 rounded-lg px-2.5 py-2 bg-white">
+              <option value="month">Month</option>
+              <option value="quarter">Quarter</option>
+              <option value="custom">Custom date range</option>
+            </select>
+          </label>
+          {periodMode === 'month' && (
+            <label className="flex flex-col gap-1 text-slate-600 lg:col-span-2">
+              Month
               <input
-                type="file"
-                multiple
-                accept=".json,.csv,.tsv,.txt,.xlsx"
-                className="hidden"
-                onChange={(e) => void handleFiles(e.target.files, 'portal')}
+                type="month"
+                value={periodFrom.slice(0, 7)}
+                onChange={(e) => {
+                  setPeriodFrom(e.target.value);
+                  setPeriodTo(e.target.value);
+                }}
+                className="border border-slate-300 rounded-lg px-2.5 py-2 bg-white"
               />
+            </label>
+          )}
+          {periodMode === 'quarter' && (
+            <>
+              <label className="flex flex-col gap-1 text-slate-600">
+                Financial Year
+                <select
+                  value={fyStartYear}
+                  onChange={(e) => {
+                    const y = Number(e.target.value);
+                    setFyStartYear(y);
+                    const b = quarterBounds(y, quarter);
+                    setPeriodFrom(b.from);
+                    setPeriodTo(b.to);
+                  }}
+                  className="border border-slate-300 rounded-lg px-2.5 py-2 bg-white"
+                >
+                  {[2024, 2025, 2026, 2027].map((y) => (
+                    <option key={y} value={y}>FY {y}-{String(y + 1).slice(-2)}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="flex flex-col gap-1 text-slate-600">
+                Quarter
+                <select
+                  value={quarter}
+                  onChange={(e) => {
+                    const q = e.target.value as 'Q1' | 'Q2' | 'Q3' | 'Q4';
+                    setQuarter(q);
+                    const b = quarterBounds(fyStartYear, q);
+                    setPeriodFrom(b.from);
+                    setPeriodTo(b.to);
+                  }}
+                  className="border border-slate-300 rounded-lg px-2.5 py-2 bg-white"
+                >
+                  <option value="Q1">Q1 (Apr–Jun)</option>
+                  <option value="Q2">Q2 (Jul–Sep)</option>
+                  <option value="Q3">Q3 (Oct–Dec)</option>
+                  <option value="Q4">Q4 (Jan–Mar)</option>
+                </select>
+              </label>
+            </>
+          )}
+          {periodMode === 'custom' && (
+            <>
+              <label className="flex flex-col gap-1 text-slate-600">
+                From date
+                <input type="date" value={periodFrom.length === 7 ? `${periodFrom}-01` : periodFrom} onChange={(e) => setPeriodFrom(e.target.value)} className="border border-slate-300 rounded-lg px-2.5 py-2 bg-white" />
+              </label>
+              <label className="flex flex-col gap-1 text-slate-600">
+                To date
+                <input type="date" value={periodTo.length === 7 ? `${periodTo}-28` : periodTo} onChange={(e) => setPeriodTo(e.target.value)} className="border border-slate-300 rounded-lg px-2.5 py-2 bg-white" />
+              </label>
+            </>
+          )}
+        </div>
+
+        {/* 2. Upload Zones */}
+        <div className={`grid grid-cols-1 gap-4 ${isThreeWay ? 'md:grid-cols-3' : 'md:grid-cols-2'}`}>
+          {(is2A2B || isThreeWay) && (
+            <div className="space-y-2">
+              <label className="flex items-center justify-center gap-2 border-2 border-dashed border-slate-300 hover:border-blue-400 rounded-xl px-4 py-5 cursor-pointer text-xs font-medium text-slate-700 text-center">
+                <Upload className="w-4 h-4 text-blue-600 shrink-0" />
+                GSTR-2A (JSON / Excel / CSV)
+                <input type="file" multiple accept=".json,.csv,.tsv,.txt,.xlsx,.xls" className="hidden" onChange={(e) => { void handleFiles(e.target.files, 'gstr2a'); e.target.value = ''; }} />
+              </label>
+              {fileList(gstr2AFiles, 'gstr2a')}
+            </div>
+          )}
+
+          <div className="space-y-2">
+            <label className="flex items-center justify-center gap-2 border-2 border-dashed border-slate-300 hover:border-rose-400 rounded-xl px-4 py-5 cursor-pointer text-xs font-medium text-slate-700 text-center">
+              <Upload className="w-4 h-4 text-rose-600 shrink-0" />
+              {is2A2B || isThreeWay ? 'GSTR-2B (JSON / Excel / CSV)' : `Portal ${mode === '2A_vs_PR' ? 'GSTR-2A' : mode === 'IMS_vs_PR' ? 'IMS' : 'GSTR-2B'} (JSON / Excel / CSV)`}
+              <input type="file" multiple accept=".json,.csv,.tsv,.txt,.xlsx,.xls" className="hidden" onChange={(e) => { void handleFiles(e.target.files, 'portal'); e.target.value = ''; }} />
             </label>
             {fileList(portalFiles, 'portal')}
           </div>
-          <div className="space-y-2">
-            <label className="flex items-center justify-center gap-2 border-2 border-dashed border-slate-300 hover:border-emerald-400 rounded-xl px-4 py-5 cursor-pointer text-sm text-slate-600">
-              <Upload className="w-4 h-4 text-emerald-600" />
-              Purchase register (Excel / CSV / JSON)
-              <input
-                type="file"
-                multiple
-                accept=".json,.csv,.tsv,.txt,.xlsx"
-                className="hidden"
-                onChange={(e) => void handleFiles(e.target.files, 'books')}
-              />
-            </label>
-            {fileList(bookFiles, 'books')}
-            <label className="flex items-center gap-2 text-xs text-slate-700">
-              <input type="checkbox" checked={useBooks} onChange={(e) => setUseBooks(e.target.checked)} />
-              Also include VyparCraft purchase invoices for the selected period
-            </label>
-          </div>
+
+          {!is2A2B && (
+            <div className="space-y-2">
+              <label className="flex items-center justify-center gap-2 border-2 border-dashed border-slate-300 hover:border-emerald-400 rounded-xl px-4 py-5 cursor-pointer text-xs font-medium text-slate-700 text-center">
+                <Upload className="w-4 h-4 text-emerald-600 shrink-0" />
+                Purchase Register (Excel / CSV / Tally)
+                <input type="file" multiple accept=".json,.csv,.tsv,.txt,.xlsx,.xls" className="hidden" onChange={(e) => { void handleFiles(e.target.files, 'books'); e.target.value = ''; }} />
+              </label>
+              {fileList(bookFiles, 'books')}
+              <label className="flex items-center gap-2 text-xs text-slate-700">
+                <input type="checkbox" checked={useBooks} onChange={(e) => setUseBooks(e.target.checked)} />
+                Also include VyparCraft purchases for this period
+              </label>
+            </div>
+          )}
         </div>
 
-        <div className="flex flex-wrap items-end gap-3 text-xs">
-          <label className="flex flex-col gap-1 text-slate-600">
-            From
-            <input type="month" value={periodFrom} onChange={(e) => setPeriodFrom(e.target.value)} className="border border-slate-300 rounded-lg px-2.5 py-2 bg-white" />
-          </label>
-          <label className="flex flex-col gap-1 text-slate-600">
-            To
-            <input type="month" value={periodTo} onChange={(e) => setPeriodTo(e.target.value)} className="border border-slate-300 rounded-lg px-2.5 py-2 bg-white" />
-          </label>
+        {/* 3. Smart Matching Options + Actions */}
+        <div className="flex flex-wrap items-end gap-3 text-xs pt-1 border-t border-slate-100">
           <label className="flex flex-col gap-1 text-slate-600">
             Carry forward pending from
-            <select value={carryFromId} onChange={(e) => setCarryFromId(e.target.value)} className="border border-slate-300 rounded-lg px-2.5 py-2 bg-white">
+            <select value={carryFromId} onChange={(e) => setCarryFromId(e.target.value)} className="border border-slate-300 rounded-lg px-2.5 py-2 bg-white min-w-44">
               <option value="">— none —</option>
               {sessions.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
+                <option key={s.id} value={s.id}>{s.name}</option>
               ))}
             </select>
           </label>
           <button
             type="button"
-            disabled={busy || portalDocs.length === 0}
-            onClick={() => void runRecon()}
-            className="inline-flex items-center gap-1.5 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white px-4 py-2.5 rounded-lg text-sm font-medium cursor-pointer"
+            onClick={() => setShowOptions(!showOptions)}
+            className="inline-flex items-center gap-1.5 border border-slate-300 rounded-lg px-3 py-2 font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
           >
-            <GitCompare className="w-4 h-4" /> {busy ? 'Working…' : `Run Reconciliation (${portalDocs.length} portal docs)`}
+            <SlidersHorizontal className="w-3.5 h-3.5" /> Smart matching rules
           </button>
-          <button type="button" onClick={loadSample} className="text-blue-600 font-semibold hover:underline cursor-pointer">
+          <button
+            type="button"
+            disabled={busy || !canRun}
+            onClick={() => void runRecon()}
+            className="inline-flex items-center gap-1.5 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white px-4 py-2 rounded-lg text-sm font-semibold cursor-pointer"
+          >
+            <GitCompare className="w-4 h-4" /> {busy ? 'Matching…' : 'Run Reconciliation'}
+          </button>
+          <button type="button" onClick={loadSample} className="text-blue-600 font-semibold hover:underline cursor-pointer py-2">
             Load sample data
           </button>
         </div>
 
+        {showOptions && (
+          <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+            <label className="flex items-center justify-between gap-2 bg-white border border-slate-200 rounded-lg px-3 py-2">
+              <span className="flex items-center gap-2 text-slate-700">
+                <input type="checkbox" checked={smartOpts.ignore_amount_diff} onChange={(e) => setSmartOpts({ ...smartOpts, ignore_amount_diff: e.target.checked })} />
+                Ignore amount diff up to (₹)
+              </span>
+              <input
+                type="number"
+                min={0}
+                value={smartOpts.tolerance}
+                disabled={!smartOpts.ignore_amount_diff}
+                onChange={(e) => setSmartOpts({ ...smartOpts, tolerance: Math.max(0, Number(e.target.value) || 0) })}
+                className="w-16 border border-slate-300 rounded px-2 py-1 text-right disabled:opacity-50"
+              />
+            </label>
+            <label className="flex items-center justify-between gap-2 bg-white border border-slate-200 rounded-lg px-3 py-2">
+              <span className="flex items-center gap-2 text-slate-700">
+                <input type="checkbox" checked={smartOpts.ignore_date_diff} onChange={(e) => setSmartOpts({ ...smartOpts, ignore_date_diff: e.target.checked })} />
+                Ignore date diff up to (days)
+              </span>
+              <input
+                type="number"
+                min={0}
+                value={smartOpts.date_tolerance_days}
+                disabled={!smartOpts.ignore_date_diff}
+                onChange={(e) => setSmartOpts({ ...smartOpts, date_tolerance_days: Math.max(0, Number(e.target.value) || 0) })}
+                className="w-16 border border-slate-300 rounded px-2 py-1 text-right disabled:opacity-50"
+              />
+            </label>
+            <label className="flex items-center gap-2 bg-white border border-slate-200 rounded-lg px-3 py-2 text-slate-700">
+              <input type="checkbox" checked={smartOpts.clean_invoice_no} onChange={(e) => setSmartOpts({ ...smartOpts, clean_invoice_no: e.target.checked })} />
+              Clean invoice nos. (ignore /, -, 00)
+            </label>
+            <label className="flex items-center gap-2 bg-white border border-slate-200 rounded-lg px-3 py-2 text-slate-700">
+              <input type="checkbox" checked={smartOpts.strip_fy_suffix} disabled={!smartOpts.clean_invoice_no} onChange={(e) => setSmartOpts({ ...smartOpts, strip_fy_suffix: e.target.checked })} />
+              Ignore FY suffix (/2026-27, -2627)
+            </label>
+            <label className="flex items-center gap-2 bg-white border border-slate-200 rounded-lg px-3 py-2 text-slate-700">
+              <input type="checkbox" checked={smartOpts.pan_level_match} onChange={(e) => setSmartOpts({ ...smartOpts, pan_level_match: e.target.checked })} />
+              PAN-level match (same PAN GSTINs)
+            </label>
+            <label className="flex items-center gap-2 bg-white border border-slate-200 rounded-lg px-3 py-2 text-slate-700">
+              <input type="checkbox" checked={smartOpts.suggest_matches} onChange={(e) => setSmartOpts({ ...smartOpts, suggest_matches: e.target.checked })} />
+              Suggest close matches (you confirm)
+            </label>
+          </div>
+        )}
+
         {warnings.length > 0 && (
-          <div className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 space-y-0.5">
+          <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 space-y-0.5">
             {warnings.map((w, i) => (
               <p key={i} className="flex items-center gap-1.5">
-                <AlertTriangle className="w-3.5 h-3.5" /> {w}
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" /> {w}
               </p>
             ))}
           </div>
@@ -738,184 +857,250 @@ export function GstReconView({
         {error && <p className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">{error}</p>}
       </div>
 
+      {/* 4. Dashboard KPIs + Clickable Category Cards */}
       {summary && result && (
         <>
-          <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-8 gap-3 text-xs">
-            {[
-              { label: 'Matched', value: summary.matched, cls: 'bg-emerald-50 text-emerald-800' },
-              { label: 'Amount Mismatch', value: summary.amount_mismatch, cls: 'bg-amber-50 text-amber-800' },
-              { label: 'Missing in Books', value: summary.missing_in_books, cls: 'bg-rose-50 text-rose-800' },
-              { label: 'Missing in Portal', value: summary.missing_in_portal, cls: 'bg-orange-50 text-orange-800' },
-              { label: 'Suggested', value: summary.suggested, cls: 'bg-blue-50 text-blue-800' },
-              { label: 'Duplicates', value: summary.duplicate, cls: 'bg-purple-50 text-purple-800' },
-              { label: 'Portal Tax', value: formatINR(summary.portal_tax), cls: 'bg-slate-100 text-slate-800' },
-              { label: 'ITC at Risk', value: formatINR(summary.at_risk_tax), cls: 'bg-rose-100 text-rose-900 font-bold' },
-            ].map((c) => (
-              <div key={c.label} className={`${c.cls} p-3 rounded-lg`}>
-                <p className="opacity-70">{c.label}</p>
-                <p className="text-base font-bold mt-0.5">{c.value}</p>
-              </div>
-            ))}
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
+            <div className="bg-white border border-slate-200 rounded-xl p-4">
+              <p className="text-slate-500 font-medium">Match Percentage</p>
+              <p className="text-2xl font-bold text-emerald-700 mt-0.5">{summary.match_pct.toFixed(1)}%</p>
+              <p className="text-[11px] text-slate-400 mt-0.5">{summary.matched + summary.minor_diff} of {result.rows.length} clean</p>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-xl p-4">
+              <p className="text-slate-500 font-medium">Total ITC (Portal)</p>
+              <p className="text-2xl font-bold text-slate-900 mt-0.5">{formatINR(summary.total_itc)}</p>
+              <p className="text-[11px] text-slate-400 mt-0.5">Matched: {formatINR(summary.matched_tax)}</p>
+            </div>
+            <div className="bg-amber-50 border border-amber-200 rounded-xl p-4">
+              <p className="text-amber-800 font-medium">ITC at Risk (Hold / Review)</p>
+              <p className="text-2xl font-bold text-amber-900 mt-0.5">{formatINR(summary.at_risk_tax)}</p>
+              <p className="text-[11px] text-amber-700 mt-0.5">Mismatches &amp; missing items</p>
+            </div>
+            <div className="bg-rose-50 border border-rose-200 rounded-xl p-4">
+              <p className="text-rose-800 font-medium">ITC Not to Claim</p>
+              <p className="text-2xl font-bold text-rose-900 mt-0.5">{formatINR(summary.not_to_claim_tax)}</p>
+              <p className="text-[11px] text-rose-700 mt-0.5">Duplicates / wrong GSTIN</p>
+            </div>
           </div>
 
-          <div className="bg-white rounded-xl border border-slate-200 p-4 flex flex-wrap items-center gap-2 text-xs">
-            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="border border-slate-300 rounded-lg px-2.5 py-2 bg-white">
-              <option value="ALL">All statuses</option>
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 xl:grid-cols-11 gap-2 text-[11px]">
+            {[
+              { key: 'ALL', label: 'All rows', value: result.rows.length, cls: 'bg-slate-100 text-slate-800' },
+              { key: 'matched', label: 'Matched', value: summary.matched, cls: 'bg-emerald-50 text-emerald-800' },
+              { key: 'minor_diff', label: 'Minor diff', value: summary.minor_diff, cls: 'bg-teal-50 text-teal-800' },
+              { key: 'amount_mismatch', label: 'Amount diff', value: summary.amount_mismatch, cls: 'bg-amber-50 text-amber-800' },
+              { key: 'date_mismatch', label: 'Date diff', value: summary.date_mismatch, cls: 'bg-sky-50 text-sky-800' },
+              { key: 'tax_head_mismatch', label: 'Tax-head diff', value: summary.tax_head_mismatch, cls: 'bg-indigo-50 text-indigo-800' },
+              { key: 'missing_in_portal', label: 'Missing in 2A/2B', value: summary.missing_in_portal, cls: 'bg-orange-50 text-orange-800' },
+              { key: 'missing_in_books', label: 'Missing in PR', value: summary.missing_in_books, cls: 'bg-rose-50 text-rose-800' },
+              { key: 'only_in_one_source', label: 'Only in 1 source', value: summary.only_in_one_source, cls: 'bg-fuchsia-50 text-fuchsia-800' },
+              { key: 'suggested', label: 'Suggested', value: summary.suggested, cls: 'bg-blue-50 text-blue-800' },
+              { key: 'duplicate', label: 'Duplicates', value: summary.duplicate, cls: 'bg-purple-50 text-purple-800' },
+              { key: 'CREDIT_DEBIT_NOTES', label: 'CN / DN', value: summary.credit_debit_notes, cls: 'bg-slate-200 text-slate-900' },
+            ].map((c) => {
+              const active = statusFilter === c.key;
+              return (
+                <button
+                  key={c.key}
+                  type="button"
+                  onClick={() => setStatusFilter(active && c.key !== 'ALL' ? 'ALL' : c.key)}
+                  className={`${c.cls} p-2.5 rounded-lg text-left cursor-pointer transition-all border ${
+                    active ? 'border-slate-900 ring-2 ring-slate-900/20' : 'border-transparent hover:border-slate-300'
+                  }`}
+                >
+                  <p className="opacity-75 truncate">{c.label}</p>
+                  <p className="text-base font-bold mt-0.5">{c.value}</p>
+                </button>
+              );
+            })}
+          </div>
+
+          {summary.cf_total > 0 && (
+            <div className="bg-slate-900 text-white rounded-xl px-4 py-2.5 flex flex-wrap items-center gap-3 text-xs">
+              <span className="font-semibold">Carry-forward tracker:</span>
+              <button type="button" onClick={() => setCfFilter(cfFilter === 'resolved' ? 'ALL' : 'resolved')} className="px-2.5 py-1 rounded-full bg-emerald-600/90 hover:bg-emerald-600 cursor-pointer font-semibold">
+                Resolved this month: {summary.cf_resolved}
+              </button>
+              <button type="button" onClick={() => setCfFilter(cfFilter === 'still_pending' ? 'ALL' : 'still_pending')} className="px-2.5 py-1 rounded-full bg-amber-500/90 hover:bg-amber-500 text-slate-950 cursor-pointer font-semibold">
+                Still pending: {summary.cf_pending}
+              </button>
+              {cfFilter !== 'ALL' && (
+                <button type="button" onClick={() => setCfFilter('ALL')} className="underline text-slate-300 cursor-pointer ml-auto">
+                  Clear tracker filter
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* 5. Review Filters, Exports & Save */}
+          <div className="no-print bg-white rounded-xl border border-slate-200 p-4 flex flex-wrap items-center gap-2 text-xs">
+            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white">
+              <option value="ALL">All categories</option>
               {(Object.keys(STATUS_LABEL) as ReconStatus[]).map((s) => (
-                <option key={s} value={s}>
-                  {STATUS_LABEL[s]}
-                </option>
+                <option key={s} value={s}>{STATUS_LABEL[s]}</option>
               ))}
+              <option value="CREDIT_DEBIT_NOTES">Credit / Debit Notes</option>
             </select>
-            <select value={vendorFilter} onChange={(e) => setVendorFilter(e.target.value)} className="border border-slate-300 rounded-lg px-2.5 py-2 bg-white max-w-56">
+            <select value={vendorFilter} onChange={(e) => setVendorFilter(e.target.value)} className="border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white max-w-48">
               <option value="ALL">All vendors</option>
               {result.vendors.map((v) => (
                 <option key={v.supplier_gstin || v.supplier_name} value={v.supplier_gstin}>
-                  {v.supplier_name || v.supplier_gstin} ({v.issues} issues)
+                  {v.supplier_name || v.supplier_gstin} ({v.issues})
                 </option>
               ))}
             </select>
-            <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search invoice / vendor / GSTIN"
-              className="border border-slate-300 rounded-lg px-3 py-2 flex-1 min-w-44"
-            />
-            <button type="button" onClick={() => exportRows(result.rows, `gst-recon-full-${periodFrom}-${periodTo}.csv`)} className="inline-flex items-center gap-1 border border-slate-300 rounded-lg px-3 py-2 font-medium hover:bg-slate-50 cursor-pointer">
-              <Download className="w-3.5 h-3.5" /> Full CSV
-            </button>
-            <button
-              type="button"
-              onClick={() => exportRows(result.rows.filter((r) => effectiveStatus(r) !== 'matched'), `gst-recon-mismatches-${periodFrom}-${periodTo}.csv`)}
-              className="inline-flex items-center gap-1 border border-slate-300 rounded-lg px-3 py-2 font-medium hover:bg-slate-50 cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" /> Mismatches CSV
-            </button>
-            <button type="button" onClick={() => window.print()} className="inline-flex items-center gap-1 border border-slate-300 rounded-lg px-3 py-2 font-medium hover:bg-slate-50 cursor-pointer">
-              <Printer className="w-3.5 h-3.5" /> Print / PDF
-            </button>
-            <button type="button" disabled={busy} onClick={() => void exportExcel('full')} className="inline-flex items-center gap-1 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white rounded-lg px-3 py-2 font-medium cursor-pointer">
-              <FileSpreadsheet className="w-3.5 h-3.5" /> Full Excel
-            </button>
-            <button type="button" disabled={busy} onClick={() => void exportExcel('mismatches')} className="inline-flex items-center gap-1 border border-emerald-700 text-emerald-800 rounded-lg px-3 py-2 font-medium hover:bg-emerald-50 cursor-pointer disabled:opacity-50">
-              <FileSpreadsheet className="w-3.5 h-3.5" /> Mismatches Excel
-            </button>
-            <button type="button" disabled={busy} onClick={() => void exportExcel('all_vendors')} className="inline-flex items-center gap-1 border border-emerald-700 text-emerald-800 rounded-lg px-3 py-2 font-medium hover:bg-emerald-50 cursor-pointer disabled:opacity-50">
-              <FileSpreadsheet className="w-3.5 h-3.5" /> All Vendors ZIP
-            </button>
-            <span className="flex items-center gap-2 ml-auto">
-              <input
-                value={sessionName}
-                onChange={(e) => setSessionName(e.target.value)}
-                placeholder="Session name"
-                className="border border-slate-300 rounded-lg px-3 py-2"
-              />
-              <button type="button" disabled={busy} onClick={() => void saveSession()} className="inline-flex items-center gap-1 bg-slate-900 text-white rounded-lg px-3 py-2 font-medium cursor-pointer disabled:opacity-50">
-                <Save className="w-3.5 h-3.5" /> Save
+            <select value={itcFilter} onChange={(e) => setItcFilter(e.target.value)} className="border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white">
+              <option value="ALL">All ITC status</option>
+              <option value="claimable">Claimable</option>
+              <option value="hold">On hold / Review</option>
+              <option value="not_to_claim">Do not claim</option>
+            </select>
+            <select value={docTypeFilter} onChange={(e) => setDocTypeFilter(e.target.value)} className="border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white">
+              <option value="ALL">All doc types</option>
+              <option value="invoice">Invoice</option>
+              <option value="credit_note">Credit Note</option>
+              <option value="debit_note">Debit Note</option>
+            </select>
+            <select value={sortBy} onChange={(e) => setSortBy(e.target.value as typeof sortBy)} className="border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white">
+              <option value="default">Sort: Default</option>
+              <option value="biggest_diff">Sort: Biggest difference</option>
+              <option value="date_desc">Sort: Newest date</option>
+              <option value="date_asc">Sort: Oldest date</option>
+            </select>
+            <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search invoice / vendor / GSTIN" className="border border-slate-300 rounded-lg px-3 py-1.5 flex-1 min-w-44" />
+
+            <div className="w-full flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+              <button type="button" onClick={() => exportRowsCsv(result.rows, `gst-recon-full-${periodFrom}-${periodTo}.csv`)} className="inline-flex items-center gap-1 border border-slate-300 rounded-lg px-2.5 py-1.5 font-medium hover:bg-slate-50 cursor-pointer">
+                <Download className="w-3.5 h-3.5" /> Full CSV
               </button>
-            </span>
+              <button type="button" onClick={() => exportRowsCsv(result.rows.filter((r) => r.status !== 'matched' && r.status !== 'minor_diff'), `gst-recon-mismatches-${periodFrom}-${periodTo}.csv`)} className="inline-flex items-center gap-1 border border-slate-300 rounded-lg px-2.5 py-1.5 font-medium hover:bg-slate-50 cursor-pointer">
+                <Download className="w-3.5 h-3.5" /> Mismatches CSV
+              </button>
+              <button type="button" disabled={busy} onClick={() => void exportExcel('full')} className="inline-flex items-center gap-1 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white rounded-lg px-2.5 py-1.5 font-medium cursor-pointer">
+                <FileSpreadsheet className="w-3.5 h-3.5" /> Full Excel
+              </button>
+              <button type="button" disabled={busy} onClick={() => void exportExcel('mismatches')} className="inline-flex items-center gap-1 border border-emerald-700 text-emerald-800 rounded-lg px-2.5 py-1.5 font-medium hover:bg-emerald-50 cursor-pointer disabled:opacity-50">
+                <FileSpreadsheet className="w-3.5 h-3.5" /> Mismatches Excel
+              </button>
+              <button type="button" disabled={busy} onClick={() => void exportExcel('all_vendors')} className="inline-flex items-center gap-1 border border-emerald-700 text-emerald-800 rounded-lg px-2.5 py-1.5 font-medium hover:bg-emerald-50 cursor-pointer disabled:opacity-50">
+                <FileSpreadsheet className="w-3.5 h-3.5" /> All Vendors ZIP
+              </button>
+              <button type="button" onClick={() => window.print()} className="inline-flex items-center gap-1 border border-slate-300 rounded-lg px-2.5 py-1.5 font-medium hover:bg-slate-50 cursor-pointer">
+                <Printer className="w-3.5 h-3.5" /> Print / PDF
+              </button>
+              <span className="flex items-center gap-1.5 ml-auto">
+                <input value={sessionName} onChange={(e) => setSessionName(e.target.value)} placeholder="Save name (optional)" className="border border-slate-300 rounded-lg px-2.5 py-1.5 w-40" />
+                <button type="button" disabled={busy} onClick={() => void saveSession()} className="inline-flex items-center gap-1 bg-slate-900 text-white rounded-lg px-3 py-1.5 font-semibold cursor-pointer disabled:opacity-50">
+                  <Save className="w-3.5 h-3.5" /> Save
+                </button>
+              </span>
+            </div>
           </div>
 
+          {/* Review Table — clicking any row opens side-by-side detail modal */}
           <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
             <table className="w-full text-xs text-left">
               <thead className="bg-slate-50 text-slate-500 uppercase border-b">
                 <tr>
-                  <th className="px-3 py-3">Status</th>
-                  <th className="px-3 py-3">Supplier</th>
-                  <th className="px-3 py-3">Portal Doc</th>
-                  <th className="px-3 py-3 text-right">Portal Taxable / Tax</th>
-                  <th className="px-3 py-3">Book Doc</th>
-                  <th className="px-3 py-3 text-right">Book Taxable / Tax</th>
-                  <th className="px-3 py-3">IMS</th>
-                  <th className="px-3 py-3">Reason</th>
-                  <th className="px-3 py-3">Action</th>
+                  <th className="px-3 py-2.5">Status</th>
+                  <th className="px-3 py-2.5">Supplier</th>
+                  <th className="px-3 py-2.5">{is2A2B ? 'GSTR-2A Doc' : 'Portal Doc'}</th>
+                  <th className="px-3 py-2.5 text-right">{is2A2B ? '2A Tax' : 'Portal Taxable / Tax'}</th>
+                  <th className="px-3 py-2.5">{is2A2B ? 'GSTR-2B Doc' : 'PR Doc'}</th>
+                  <th className="px-3 py-2.5 text-right">{is2A2B ? '2B Tax' : 'PR Taxable / Tax'}</th>
+                  <th className="px-3 py-2.5 text-right">Tax Diff</th>
+                  <th className="px-3 py-2.5">ITC</th>
+                  <th className="px-3 py-2.5">Reason</th>
+                  <th className="px-3 py-2.5 no-print">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {visibleRows.map((r) => {
-                  const st = effectiveStatus(r);
+                  const leftDoc = is2A2B ? r.gstr2a : r.portal ?? r.gstr2b ?? r.gstr2a;
+                  const rightDoc = is2A2B ? r.gstr2b : r.books;
+                  const lead = leftDoc ?? rightDoc;
+                  const canUnmatch = Boolean(r.portal && r.books) && r.status !== 'suggested';
                   return (
-                    <tr key={r.id} className="hover:bg-slate-50 align-top">
+                    <tr
+                      key={r.id}
+                      onClick={() => setSelectedRowId(r.id)}
+                      className="hover:bg-blue-50/40 align-top cursor-pointer"
+                    >
+                      <td className="px-3 py-2.5 space-y-1">
+                        <div>
+                          <span className={`px-2 py-0.5 rounded-full border font-medium whitespace-nowrap ${STATUS_CLASS[r.status]}`}>
+                            {STATUS_LABEL[r.status]}
+                          </span>
+                        </div>
+                        {r.is_carry_forward && (
+                          <span className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold whitespace-nowrap ${r.carry_forward_status === 'resolved' ? 'bg-emerald-600 text-white' : 'bg-slate-800 text-white'}`}>
+                            {r.carry_forward_status === 'resolved' ? 'CF Resolved' : `CF · ${r.age_months}m old`}
+                          </span>
+                        )}
+                      </td>
                       <td className="px-3 py-2.5">
-                        <span className={`px-2 py-0.5 rounded-full border font-medium whitespace-nowrap ${STATUS_CLASS[st]}`}>
-                          {STATUS_LABEL[st]}
+                        <div className="font-medium text-slate-800">{lead?.supplier_name || '—'}</div>
+                        <div className="font-mono text-[11px] text-slate-400">{lead?.supplier_gstin}</div>
+                      </td>
+                      <td className="px-3 py-2.5">
+                        {leftDoc ? (
+                          <>
+                            <div className="font-medium">{leftDoc.invoice_no}</div>
+                            <div className="text-slate-400">
+                              {leftDoc.invoice_date} {leftDoc.doc_type !== 'invoice' ? `· ${leftDoc.doc_type.replace('_', ' ')}` : ''}
+                            </div>
+                          </>
+                        ) : '—'}
+                      </td>
+                      <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                        {leftDoc ? (is2A2B ? formatINR(leftDoc.total_tax) : `${formatINR(leftDoc.taxable_value)} / ${formatINR(leftDoc.total_tax)}`) : '—'}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        {rightDoc ? (
+                          <>
+                            <div className="font-medium">{rightDoc.invoice_no}</div>
+                            <div className="text-slate-400">{rightDoc.invoice_date}</div>
+                          </>
+                        ) : '—'}
+                      </td>
+                      <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                        {rightDoc ? (is2A2B ? formatINR(rightDoc.total_tax) : `${formatINR(rightDoc.taxable_value)} / ${formatINR(rightDoc.total_tax)}`) : '—'}
+                      </td>
+                      <td className={`px-3 py-2.5 text-right font-semibold whitespace-nowrap ${Math.abs(r.tax_diff) > 0.01 ? 'text-rose-700' : 'text-slate-400'}`}>
+                        {Math.abs(r.tax_diff) > 0.01 ? formatINR(r.tax_diff) : '—'}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold whitespace-nowrap ${ITC_CLASS[r.itc_availability]}`}>
+                          {ITC_LABEL[r.itc_availability]}
                         </span>
-                        {r.age_months > 0 && (
-                          <span className="ml-1 px-2 py-0.5 rounded-full bg-slate-800 text-white font-semibold whitespace-nowrap">
-                            {r.age_months} mo old
-                          </span>
-                        )}
                       </td>
-                      <td className="px-3 py-2.5">
-                        <div className="font-medium text-slate-800">{r.portal?.supplier_name || r.books?.supplier_name || '—'}</div>
-                        <div className="font-mono text-[11px] text-slate-400">{r.portal?.supplier_gstin || r.books?.supplier_gstin}</div>
-                      </td>
-                      <td className="px-3 py-2.5">
-                        {r.portal ? (
-                          <>
-                            <div className="font-medium">{r.portal.invoice_no}</div>
-                            <div className="text-slate-400">{r.portal.invoice_date} {r.portal.doc_type !== 'invoice' ? `· ${r.portal.doc_type.replace('_', ' ')}` : ''}</div>
-                          </>
-                        ) : '—'}
-                      </td>
-                      <td className="px-3 py-2.5 text-right">
-                        {r.portal ? `${formatINR(r.portal.taxable_value)} / ${formatINR(r.portal.total_tax)}` : '—'}
-                      </td>
-                      <td className="px-3 py-2.5">
-                        {r.books ? (
-                          <>
-                            <div className="font-medium">{r.books.invoice_no}</div>
-                            <div className="text-slate-400">{r.books.invoice_date}</div>
-                          </>
-                        ) : '—'}
-                      </td>
-                      <td className="px-3 py-2.5 text-right">
-                        {r.books ? `${formatINR(r.books.taxable_value)} / ${formatINR(r.books.total_tax)}` : '—'}
-                      </td>
-                      <td className="px-3 py-2.5">
-                        {r.ims.action !== 'na' ? (
-                          <span
-                            title={r.ims.reason}
-                            className={`px-2 py-0.5 rounded-full font-semibold capitalize ${
-                              r.ims.action === 'accept'
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : r.ims.action === 'reject'
-                                  ? 'bg-rose-100 text-rose-800'
-                                  : 'bg-amber-100 text-amber-800'
-                            }`}
-                          >
-                            {r.ims.action}
-                          </span>
-                        ) : '—'}
-                      </td>
-                      <td className="px-3 py-2.5 text-slate-600 max-w-64">
+                      <td className="px-3 py-2.5 text-slate-600 max-w-60">
                         {r.reason}
-                        {r.match_score > 0 && r.status === 'suggested' && <span className="text-blue-600 font-semibold"> ({r.match_score}%)</span>}
-                        {r.checks.length > 0 && (
-                          <div className="text-rose-600 mt-0.5">{r.checks.join('; ')}</div>
+                        {r.match_score > 0 && r.status === 'suggested' && (
+                          <span className="text-blue-700 font-bold"> ({r.match_score}%)</span>
                         )}
+                        {r.checks.length > 0 && <div className="text-rose-600 text-[11px] mt-0.5">{r.checks.join('; ')}</div>}
                       </td>
-                      <td className="px-3 py-2.5 whitespace-nowrap">
-                        {r.status === 'suggested' && manual[r.id] !== 'matched' && (
-                          <button type="button" onClick={() => setManual({ ...manual, [r.id]: 'matched' })} className="text-emerald-700 font-semibold hover:underline cursor-pointer mr-2">
-                            Accept match
+                      <td className="px-3 py-2.5 whitespace-nowrap no-print" onClick={(e) => e.stopPropagation()}>
+                        {r.status === 'suggested' ? (
+                          <div className="flex items-center gap-2">
+                            <button type="button" onClick={() => acceptSuggestion(r.id)} className="text-emerald-700 font-semibold hover:underline cursor-pointer">
+                              Accept
+                            </button>
+                            <button type="button" onClick={() => splitRowIntoUnmatched(r.id, 'Suggestion rejected')} className="text-rose-600 font-semibold hover:underline cursor-pointer">
+                              Reject
+                            </button>
+                          </div>
+                        ) : canUnmatch ? (
+                          <button type="button" onClick={() => splitRowIntoUnmatched(r.id, 'Manually unmatched')} className="inline-flex items-center gap-1 text-amber-700 font-semibold hover:underline cursor-pointer">
+                            <Unlink className="w-3 h-3" /> Unmatch
                           </button>
-                        )}
-                        {manual[r.id] && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const next = { ...manual };
-                              delete next[r.id];
-                              setManual(next);
-                            }}
-                            className="text-slate-500 font-semibold hover:underline cursor-pointer"
-                          >
-                            Undo
+                        ) : r.status === 'matched' || r.status === 'minor_diff' ? (
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                        ) : (
+                          <button type="button" onClick={() => setSelectedRowId(r.id)} className="text-blue-600 font-semibold hover:underline cursor-pointer">
+                            Review
                           </button>
-                        )}
-                        {r.status === 'matched' && !manual[r.id] && (
-                          <CheckCircle2 className="w-4 h-4 text-emerald-600 inline" />
                         )}
                       </td>
                     </tr>
@@ -923,7 +1108,7 @@ export function GstReconView({
                 })}
                 {visibleRows.length === 0 && (
                   <tr>
-                    <td colSpan={9} className="px-4 py-8 text-center text-slate-400">
+                    <td colSpan={10} className="px-4 py-8 text-center text-slate-400">
                       No documents match the current filters.
                     </td>
                   </tr>
@@ -932,194 +1117,36 @@ export function GstReconView({
             </table>
           </div>
 
-          <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center gap-2">
-              <span className="font-semibold text-slate-800 text-sm">
-                Vendor-wise summary — send each vendor their own report
-              </span>
-              <span className="ml-auto flex gap-2 text-xs">
-                <button
-                  type="button"
-                  onClick={() => setShowSmtp(!showSmtp)}
-                  className="inline-flex items-center gap-1 border border-slate-300 rounded-lg px-3 py-2 font-medium hover:bg-slate-50 cursor-pointer"
-                >
-                  <Settings2 className="w-3.5 h-3.5" /> Email (SMTP) settings
-                </button>
-                <button
-                  type="button"
-                  disabled={emailBusy || vendorsWithEmail().length === 0}
-                  onClick={() => void sendVendorReports(vendorsWithEmail())}
-                  className="inline-flex items-center gap-1 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white rounded-lg px-3 py-2 font-medium cursor-pointer"
-                >
-                  <Send className="w-3.5 h-3.5" /> {emailBusy ? 'Sending…' : `Email all vendors with issues (${vendorsWithEmail().length})`}
-                </button>
-              </span>
-            </div>
-            {showSmtp && (
-              <div className="px-4 py-4 border-b border-slate-200 bg-slate-50 space-y-3 text-xs">
-                <div className="flex flex-wrap gap-2">
-                  {Object.entries(SMTP_PRESET_UI).map(([key, preset]) => (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() => applySmtpPreset(key)}
-                      className={`px-3 py-1.5 rounded-md font-semibold cursor-pointer ${smtpPreset === key ? 'bg-slate-900 text-white' : 'bg-white border border-slate-300 text-slate-600'}`}
-                    >
-                      {preset.label}
-                    </button>
-                  ))}
-                </div>
-                {SMTP_PRESET_UI[smtpPreset]?.note && <p className="text-slate-500">{SMTP_PRESET_UI[smtpPreset].note}</p>}
-                <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                  <label className="flex flex-col gap-1 text-slate-600">
-                    SMTP host
-                    <input value={smtp.host} onChange={(e) => setSmtp({ ...smtp, host: e.target.value })} placeholder="smtp.gmail.com" className="border border-slate-300 rounded-lg px-2.5 py-2 bg-white" />
-                  </label>
-                  <label className="flex flex-col gap-1 text-slate-600">
-                    Port
-                    <input type="number" value={smtp.port} onChange={(e) => setSmtp({ ...smtp, port: Number(e.target.value) })} className="border border-slate-300 rounded-lg px-2.5 py-2 bg-white" />
-                  </label>
-                  <label className="flex flex-col gap-1 text-slate-600">
-                    Security
-                    <select value={smtp.security} onChange={(e) => setSmtp({ ...smtp, security: e.target.value as SmtpForm['security'] })} className="border border-slate-300 rounded-lg px-2.5 py-2 bg-white">
-                      <option value="starttls">STARTTLS (587)</option>
-                      <option value="tls">Implicit TLS (465)</option>
-                      <option value="none">None (local relay)</option>
-                    </select>
-                  </label>
-                  <label className="flex flex-col gap-1 text-slate-600">
-                    Username
-                    <input value={smtp.username} onChange={(e) => setSmtp({ ...smtp, username: e.target.value })} placeholder="you@gmail.com" className="border border-slate-300 rounded-lg px-2.5 py-2 bg-white" />
-                  </label>
-                  <label className="flex flex-col gap-1 text-slate-600">
-                    Password / App Password
-                    <input
-                      type="password"
-                      value={smtp.password}
-                      onChange={(e) => setSmtp({ ...smtp, password: e.target.value })}
-                      placeholder={smtp.has_password ? 'Saved — leave blank to keep' : 'App password'}
-                      className="border border-slate-300 rounded-lg px-2.5 py-2 bg-white"
-                    />
-                  </label>
-                  <label className="flex flex-col gap-1 text-slate-600">
-                    From name
-                    <input value={smtp.from_name} onChange={(e) => setSmtp({ ...smtp, from_name: e.target.value })} placeholder="Your company" className="border border-slate-300 rounded-lg px-2.5 py-2 bg-white" />
-                  </label>
-                  <label className="flex flex-col gap-1 text-slate-600">
-                    From email
-                    <input value={smtp.from_email} onChange={(e) => setSmtp({ ...smtp, from_email: e.target.value })} placeholder="you@gmail.com" className="border border-slate-300 rounded-lg px-2.5 py-2 bg-white" />
-                  </label>
-                </div>
-                <p className="text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-                  The password is stored only in VyparCraft's local database file on this computer (not encrypted).
-                  Use a Gmail App Password or a dedicated mailbox password — never your main account password.
-                </p>
-                <div className="flex gap-2">
-                  <button type="button" disabled={emailBusy} onClick={() => void saveSmtp()} className="inline-flex items-center gap-1 bg-slate-900 text-white rounded-lg px-3 py-2 font-medium cursor-pointer disabled:opacity-50">
-                    <Save className="w-3.5 h-3.5" /> Save settings
-                  </button>
-                  <button type="button" disabled={emailBusy} onClick={() => void testSmtp()} className="inline-flex items-center gap-1 border border-slate-300 bg-white rounded-lg px-3 py-2 font-medium hover:bg-slate-50 cursor-pointer disabled:opacity-50">
-                    <Mail className="w-3.5 h-3.5" /> Send test email
-                  </button>
-                </div>
-              </div>
-            )}
-            {emailNotice && (
-              <p className="mx-4 mt-3 text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">{emailNotice}</p>
-            )}
-            {sendOutcomes.length > 0 && (
-              <div className="mx-4 mt-2 text-xs space-y-0.5">
-                {sendOutcomes.map((o) => (
-                  <p key={o.supplier_gstin} className={o.ok ? 'text-emerald-700' : 'text-rose-700'}>
-                    {o.ok ? '✓' : '✗'} {o.supplier_gstin} → {o.email}
-                    {o.error ? ` — ${o.error}` : ''}
-                  </p>
-                ))}
-              </div>
-            )}
-            <table className="w-full text-xs text-left">
-              <thead className="bg-slate-50 text-slate-500 uppercase border-b">
-                <tr>
-                  <th className="px-3 py-2.5">Vendor</th>
-                  <th className="px-3 py-2.5 text-right">Docs</th>
-                  <th className="px-3 py-2.5 text-right">Matched</th>
-                  <th className="px-3 py-2.5 text-right">Issues</th>
-                  <th className="px-3 py-2.5 text-right">Portal Tax</th>
-                  <th className="px-3 py-2.5 text-right">Book Tax</th>
-                  <th className="px-3 py-2.5 text-right">Diff</th>
-                  <th className="px-3 py-2.5">Vendor Email</th>
-                  <th className="px-3 py-2.5">Report</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {result.vendors.map((v) => (
-                  <tr key={v.supplier_gstin || v.supplier_name}>
-                    <td className="px-3 py-2.5">
-                      <div className="font-medium text-slate-800">{v.supplier_name || '—'}</div>
-                      <div className="font-mono text-[11px] text-slate-400">{v.supplier_gstin}</div>
-                    </td>
-                    <td className="px-3 py-2.5 text-right">{v.docs}</td>
-                    <td className="px-3 py-2.5 text-right text-emerald-700">{v.matched}</td>
-                    <td className="px-3 py-2.5 text-right text-rose-700 font-semibold">{v.issues}</td>
-                    <td className="px-3 py-2.5 text-right">{formatINR(v.portal_tax)}</td>
-                    <td className="px-3 py-2.5 text-right">{formatINR(v.books_tax)}</td>
-                    <td className="px-3 py-2.5 text-right font-medium">{formatINR(v.tax_diff)}</td>
-                    <td className="px-3 py-2.5">
-                      <input
-                        type="email"
-                        value={vendorEmails[v.supplier_gstin] || ''}
-                        onChange={(e) => setVendorEmails({ ...vendorEmails, [v.supplier_gstin]: e.target.value })}
-                        placeholder="vendor@example.com"
-                        className="border border-slate-300 rounded-md px-2 py-1.5 w-48 bg-white"
-                      />
-                    </td>
-                    <td className="px-3 py-2.5 whitespace-nowrap">
-                      <button
-                        type="button"
-                        onClick={() => exportRows(vendorRows(v.supplier_gstin), `gst-recon-${v.supplier_gstin || 'vendor'}.csv`)}
-                        className="text-blue-600 font-semibold hover:underline cursor-pointer mr-3"
-                      >
-                        CSV
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void exportExcel('vendor', v.supplier_gstin)}
-                        className="text-emerald-700 font-semibold hover:underline cursor-pointer mr-3 disabled:opacity-50"
-                      >
-                        Excel
-                      </button>
-                      <button
-                        type="button"
-                        disabled={emailBusy || !(vendorEmails[v.supplier_gstin] || '').includes('@')}
-                        onClick={() =>
-                          void sendVendorReports([
-                            { supplier_gstin: v.supplier_gstin, email: (vendorEmails[v.supplier_gstin] || '').trim() },
-                          ])
-                        }
-                        className="inline-flex items-center gap-1 text-rose-700 font-semibold hover:underline cursor-pointer mr-3 disabled:opacity-40"
-                      >
-                        <Send className="w-3.5 h-3.5" /> Send
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => emailVendor(v.supplier_gstin, v.supplier_name)}
-                        className="inline-flex items-center gap-1 text-blue-600 font-semibold hover:underline cursor-pointer"
-                        title="Open a draft in your mail app instead"
-                      >
-                        <Mail className="w-3.5 h-3.5" /> Draft
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          {/* 6. Vendor Follow-up Panel */}
+          <VendorFollowUpPanel
+            companyId={companyId}
+            companyName={companyName}
+            companyGstin={companyGstin}
+            periodFrom={periodFrom}
+            periodTo={periodTo}
+            result={result}
+            vendorFilter={vendorFilter}
+            vendorEmails={vendorEmails}
+            smtp={smtp}
+            busy={busy}
+            onVendorFilterChange={setVendorFilter}
+            onVendorEmailsChange={setVendorEmails}
+            onSmtpChange={setSmtp}
+            onExportVendorCsv={(gstin) =>
+              exportRowsCsv(
+                result.rows.filter((r) => ((r.portal ?? r.books ?? r.gstr2a ?? r.gstr2b)?.supplier_gstin || '') === gstin),
+                `gst-recon-${gstin || 'vendor'}.csv`,
+              )
+            }
+            onExportVendorExcel={(gstin) => void exportExcel('vendor', gstin)}
+            onError={setError}
+          />
         </>
       )}
 
+      {/* Saved Reconciliations */}
       {sessions.length > 0 && (
-        <div className="bg-white rounded-xl border border-slate-200 p-4">
+        <div className="no-print bg-white rounded-xl border border-slate-200 p-4">
           <h4 className="font-semibold text-slate-800 text-sm mb-2">Saved reconciliations</h4>
           <div className="space-y-1.5">
             {sessions.map((s) => (
@@ -1134,7 +1161,7 @@ export function GstReconView({
                   </button>
                   <button
                     type="button"
-                    onClick={() => void api.deleteReconSession(s.id).then(refreshSessions)}
+                    onClick={() => void api.deleteReconSession(s.id, companyId).then(refreshSessions)}
                     className="text-rose-600 font-semibold hover:underline cursor-pointer"
                   >
                     Delete
@@ -1144,6 +1171,19 @@ export function GstReconView({
             ))}
           </div>
         </div>
+      )}
+
+      {selectedRow && (
+        <ReconDetailModal
+          row={selectedRow}
+          mode={mode}
+          allRows={result?.rows ?? []}
+          onClose={() => setSelectedRowId(null)}
+          onAcceptSuggestion={acceptSuggestion}
+          onRejectSuggestion={(id) => splitRowIntoUnmatched(id, 'Suggestion rejected')}
+          onUnmatch={(id) => splitRowIntoUnmatched(id, 'Manually unmatched')}
+          onManualLink={manualLinkRows}
+        />
       )}
     </div>
   );

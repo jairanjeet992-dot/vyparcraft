@@ -153,13 +153,25 @@ export const api = {
 
   runGstRecon: (data: {
     company_id: number;
+    company_gstin?: string;
+    mode?: import('../server/gstRecon').ReconMode;
     period_from?: string;
     period_to?: string;
-    portal_docs: unknown[];
-    book_docs?: unknown[];
+    portal_docs?: import('../server/gstRecon').ReconDoc[];
+    book_docs?: import('../server/gstRecon').ReconDoc[];
+    gstr2a_docs?: import('../server/gstRecon').ReconDoc[];
+    gstr2b_docs?: import('../server/gstRecon').ReconDoc[];
     use_vyparcraft_books?: boolean;
-    carry_forward?: unknown[];
+    carry_forward?: import('../server/gstRecon').ReconDoc[];
+    carry_forward_from?: string;
     tolerance?: number;
+    ignore_amount_diff?: boolean;
+    ignore_date_diff?: boolean;
+    date_tolerance_days?: number;
+    clean_invoice_no?: boolean;
+    strip_fy_suffix?: boolean;
+    pan_level_match?: boolean;
+    suggest_matches?: boolean;
   }) =>
     request<import('../server/gstRecon').ReconResult>('/api/gst-recon/run', {
       method: 'POST',
@@ -169,9 +181,9 @@ export const api = {
     request<Array<{ id: number; name: string; period_from: string; period_to: string; updated_at: string }>>(
       `/api/gst-recon/sessions?companyId=${companyId}`,
     ),
-  getReconSession: (id: number) =>
+  getReconSession: (id: number, companyId?: number) =>
     request<{ id: number; name: string; period_from: string; period_to: string; payload: Record<string, unknown> }>(
-      `/api/gst-recon/sessions/${id}`,
+      `/api/gst-recon/sessions/${id}${companyId ? `?companyId=${companyId}` : ''}`,
     ),
   saveReconSession: (data: {
     id?: number;
@@ -181,14 +193,18 @@ export const api = {
     period_to?: string;
     payload: unknown;
   }) => request<{ id: number }>('/api/gst-recon/sessions', { method: 'POST', body: JSON.stringify(data) }),
-  deleteReconSession: (id: number) =>
-    request<{ ok: boolean }>(`/api/gst-recon/sessions/${id}`, { method: 'DELETE' }),
+  deleteReconSession: (id: number, companyId?: number) =>
+    request<{ ok: boolean }>(`/api/gst-recon/sessions/${id}${companyId ? `?companyId=${companyId}` : ''}`, {
+      method: 'DELETE',
+    }),
 
   exportReconExcel: async (data: {
     company_id: number;
+    company_name?: string;
+    company_gstin?: string;
     kind: 'full' | 'mismatches' | 'vendor' | 'all_vendors';
     vendor_gstin?: string;
-    result: unknown;
+    result: import('../server/gstRecon').ReconResult;
     manual?: Record<string, 'matched' | 'unmatched'>;
     period_from?: string;
     period_to?: string;
@@ -207,6 +223,25 @@ export const api = {
     const filename = disposition.match(/filename="([^"]+)"/)?.[1] || 'gst-recon.xlsx';
     return { blob: await res.blob(), filename };
   },
+  downloadVendorEmailTemplate: async (
+    vendors: Array<{ supplier_gstin: string; supplier_name: string; email?: string }>,
+  ): Promise<{ blob: Blob; filename: string }> => {
+    const res = await fetch('/api/gst-recon/vendor-emails/template.xlsx', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ vendors }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ error: res.statusText }));
+      throw new Error(err.error || 'Template download failed');
+    }
+    return { blob: await res.blob(), filename: 'vendor-emails-template.xlsx' };
+  },
+  importVendorEmails: (companyId: number, entries: Array<{ supplier_gstin: string; email: string }>) =>
+    request<{ ok: boolean; imported: number; skipped: number; vendor_emails: Record<string, string> }>(
+      '/api/gst-recon/vendor-emails/import',
+      { method: 'POST', body: JSON.stringify({ company_id: companyId, entries }) },
+    ),
   getReconEmailSettings: (companyId: number) =>
     request<{
       presets: Record<string, { label: string; host?: string; port?: number; security?: string; note: string }>;
@@ -243,7 +278,7 @@ export const api = {
     }),
   sendVendorEmails: (data: {
     company_id: number;
-    result: unknown;
+    result: import('../server/gstRecon').ReconResult;
     manual?: Record<string, 'matched' | 'unmatched'>;
     period_from?: string;
     period_to?: string;

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Download, FileCode2 } from 'lucide-react';
 import { csvCell, formatINR } from '../api';
 import { getVyaparPrefs } from '../utils/appPrefs';
@@ -9,10 +9,14 @@ interface GstReturnsViewProps {
   period: string;
   onChangePeriod: (p: string) => void;
   summary: GstReturnSummary | null;
+  initialSubTab?: 'gstr1' | 'gstr3b' | 'gstr2b' | 'gstr4' | 'gstr9' | 'recon';
 }
 
-export function GstReturnsView({ period, onChangePeriod, summary }: GstReturnsViewProps) {
-  const [subTab, setSubTab] = useState<'gstr1' | 'gstr3b' | 'gstr2b' | 'gstr4' | 'gstr9' | 'recon'>('gstr1');
+export function GstReturnsView({ period, onChangePeriod, summary, initialSubTab }: GstReturnsViewProps) {
+  const [subTab, setSubTab] = useState<'gstr1' | 'gstr3b' | 'gstr2b' | 'gstr4' | 'gstr9' | 'recon'>(initialSubTab || 'gstr1');
+  useEffect(() => {
+    if (initialSubTab) setSubTab(initialSubTab);
+  }, [initialSubTab]);
   const [gstr1Mode, setGstr1Mode] = useState<'summary' | 'transactions'>('summary');
   const [gstr1SectionFilter, setGstr1SectionFilter] = useState<string>('ALL');
   const [showErrorsDetail, setShowErrorsDetail] = useState(false);
@@ -488,7 +492,12 @@ export function GstReturnsView({ period, onChangePeriod, summary }: GstReturnsVi
           </div>
         </div>
       ) : (
-        <GstReconView companyId={summary.company.id} period={period} />
+        <GstReconView
+          companyId={summary.company.id}
+          companyName={summary.company.name}
+          companyGstin={summary.company.gstin}
+          period={period}
+        />
       )}
 
       {summary && subTab === 'gstr4' && (() => {

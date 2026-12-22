@@ -7,6 +7,7 @@ import { readXlsxSheets } from './xlsxReader.ts';
 import {
   buildAllVendorsZip,
   buildReconXlsx,
+  buildVendorEmailTemplateXlsx,
   vendorEmailBody,
   vendorEmailSubject,
 } from './reconExport.ts';
@@ -82,7 +83,7 @@ describe('recon excel export', () => {
     const docs = sheets[1].rows;
     assert.equal(docs[0][0], 'Status');
     assert.ok(docs.some((r) => r.includes('INV/001')));
-    assert.ok(docs.some((r) => r[0] === 'Missing in Books'));
+    assert.ok(docs.some((r) => r[0] === 'Missing in PR'));
   });
 
   it('mismatches workbook excludes matched rows', async () => {
@@ -110,6 +111,16 @@ describe('recon excel export', () => {
     const xlsx = await buildReconXlsx('mismatches', result, META, { [missing.id]: 'matched' });
     const sheets = await readXlsxSheets(xlsx);
     assert.ok(!sheets[1].rows.slice(1).some((r) => r.includes('INV-002')));
+  });
+
+  it('builds a valid vendor email template Excel workbook', async () => {
+    const xlsx = await buildVendorEmailTemplateXlsx([
+      { supplier_gstin: SUP, supplier_name: 'Acme Traders', email: 'ap@acme.in' },
+    ]);
+    const sheets = await readXlsxSheets(xlsx);
+    assert.equal(sheets[0].name, 'Vendor Emails');
+    assert.deepEqual(sheets[0].rows[0], ['Supplier GSTIN', 'Supplier Name', 'Email']);
+    assert.deepEqual(sheets[0].rows[1], [SUP, 'Acme Traders', 'ap@acme.in']);
   });
 });
 

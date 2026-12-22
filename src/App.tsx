@@ -588,6 +588,7 @@ export function App() {
               void loadAll(activeCompany.id, p);
             }}
             summary={gstSummary}
+            initialSubTab={activeSubKey === 'returns:recon' ? 'recon' : undefined}
           />
         )}
         {activeTab === 'audit' && <AuditView trails={auditTrails} />}

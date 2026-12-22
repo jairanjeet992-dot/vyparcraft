@@ -19,9 +19,13 @@ export interface ReconExportMeta {
 
 export const STATUS_LABEL: Record<ReconStatus, string> = {
   matched: 'Matched',
-  amount_mismatch: 'Amount Mismatch',
-  missing_in_books: 'Missing in Books',
-  missing_in_portal: 'Missing in Portal',
+  minor_diff: 'Minor Difference',
+  amount_mismatch: 'Amount Difference',
+  date_mismatch: 'Date Difference',
+  tax_head_mismatch: 'Tax-Head Difference',
+  missing_in_books: 'Missing in PR',
+  missing_in_portal: 'Missing in 2A/2B',
+  only_in_one_source: 'Only in One Source',
   duplicate: 'Duplicate',
   suggested: 'Suggested Match',
 };
@@ -31,6 +35,8 @@ export function effectiveStatus(row: ReconRow, manual: ManualOverrides = {}): Re
   if (manual[row.id] === 'unmatched') return 'missing_in_books';
   return row.status;
 }
+
+const isCleanStatus = (s: ReconStatus) => s === 'matched' || s === 'minor_diff';
 
 const money = (v: number | undefined) => ({ value: v ?? null, format: 'money' as const });
 const asDate = (iso: string | undefined) => {
@@ -43,16 +49,18 @@ export const DOC_HEADER = [
   'Status', 'Supplier', 'Supplier GSTIN', 'Doc Type',
   'Portal Invoice', 'Portal Date', 'Portal Taxable', 'Portal CGST', 'Portal SGST', 'Portal IGST', 'Portal Tax', 'Portal Total',
   'Book Invoice', 'Book Date', 'Book Taxable', 'Book CGST', 'Book SGST', 'Book IGST', 'Book Tax', 'Book Total',
-  'Taxable Diff', 'Tax Diff', 'Match Type', 'Score', 'IMS Suggestion', 'IMS Reason', 'Age (months)', 'Reason', 'Checks',
+  'Taxable Diff', 'Tax Diff', 'Date Diff (days)', 'Tax-Head Diff', 'ITC Availability',
+  'Match Type', 'Score', 'IMS Suggestion', 'IMS Reason', 'Carry Forward', 'Age (months)', 'Reason', 'Checks',
 ];
 
-const DOC_WIDTHS = [18, 26, 17, 12, 16, 12, 14, 11, 11, 11, 12, 14, 16, 12, 14, 11, 11, 11, 12, 14, 13, 12, 11, 8, 14, 30, 11, 34, 30];
+const DOC_WIDTHS = [20, 26, 17, 13, 16, 12, 14, 11, 11, 11, 12, 14, 16, 12, 14, 11, 11, 11, 12, 14, 13, 12, 12, 12, 15, 11, 8, 14, 30, 14, 11, 34, 30];
 
 export function docRow(row: ReconRow, manual: ManualOverrides = {}): XlsxRow {
-  const p = row.portal;
+  const p = row.portal ?? row.gstr2b ?? row.gstr2a;
   const b = row.books;
+  const st = effectiveStatus(row, manual);
   return [
-    STATUS_LABEL[effectiveStatus(row, manual)],
+    STATUS_LABEL[st],
     p?.supplier_name || b?.supplier_name || '',
     p?.supplier_gstin || b?.supplier_gstin || '',
     (p?.doc_type || b?.doc_type || 'invoice').replace('_', ' '),
@@ -64,10 +72,14 @@ export function docRow(row: ReconRow, manual: ManualOverrides = {}): XlsxRow {
     money(b?.taxable_value), money(b?.cgst), money(b?.sgst), money(b?.igst), money(b?.total_tax), money(b?.total_value),
     money(row.taxable_diff),
     money(row.tax_diff),
+    row.date_diff_days ?? 0,
+    row.tax_head_diff ? 'Yes' : 'No',
+    row.itc_availability ?? 'hold',
     row.match_type,
     row.match_score || null,
     row.ims.action === 'na' ? '' : row.ims.action,
     row.ims.reason,
+    row.is_carry_forward ? (row.carry_forward_status === 'resolved' ? 'Resolved' : 'Pending') : '',
     row.age_months || 0,
     row.reason,
     row.checks.join('; '),
@@ -76,40 +88,53 @@ export function docRow(row: ReconRow, manual: ManualOverrides = {}): XlsxRow {
 
 function summarySheet(result: ReconResult, meta: ReconExportMeta, manual: ManualOverrides): XlsxSheetInput {
   const s = result.summary;
+  const countEff = (st: ReconStatus) => result.rows.filter((r) => effectiveStatus(r, manual) === st).length;
+  const matchedTotal = countEff('matched') + countEff('minor_diff');
+  const matchPct = result.rows.length > 0 ? Math.round((matchedTotal / result.rows.length) * 10000) / 100 : 0;
   const rows: XlsxRow[] = [
     ['GST Reconciliation Summary', ''],
     ['Company', meta.company_name || ''],
     ['Company GSTIN', meta.company_gstin || ''],
-    ['Portal source', meta.source_type ? `GSTR-${meta.source_type}` : ''],
+    ['Reconciliation mode', meta.source_type || result.mode || '2B vs PR'],
     ['Period', `${meta.period_from || ''} to ${meta.period_to || ''}`],
     ['Generated', new Date().toISOString().slice(0, 10)],
     ['', ''],
     ['Metric', 'Value'],
     ['Portal documents', s.total_portal],
     ['Book documents', s.total_books],
-    ['Matched', result.rows.filter((r) => effectiveStatus(r, manual) === 'matched').length],
-    ['Amount mismatch', s.amount_mismatch],
-    ['Missing in books', s.missing_in_books],
-    ['Missing in portal', s.missing_in_portal],
-    ['Suggested matches', s.suggested],
-    ['Duplicates', s.duplicate],
+    ['Match percentage (%)', matchPct],
+    ['Matched', countEff('matched')],
+    ['Minor difference (within tolerance)', countEff('minor_diff')],
+    ['Amount difference', countEff('amount_mismatch')],
+    ['Date difference', countEff('date_mismatch')],
+    ['Tax-head difference (IGST vs CGST/SGST)', countEff('tax_head_mismatch')],
+    ['Missing in PR (Books)', countEff('missing_in_books')],
+    ['Missing in 2A/2B (Portal)', countEff('missing_in_portal')],
+    ['Only in one source', countEff('only_in_one_source')],
+    ['Suggested matches (awaiting review)', countEff('suggested')],
+    ['Duplicates', countEff('duplicate')],
+    ['Credit / Debit notes', s.credit_debit_notes ?? 0],
     ['Portal tax', money(s.portal_tax)],
     ['Books tax', money(s.books_tax)],
-    ['Matched tax', money(s.matched_tax)],
-    ['ITC at risk (unmatched portal tax)', money(s.at_risk_tax)],
+    ['Matched ITC', money(s.matched_tax)],
+    ['ITC at risk', money(s.at_risk_tax)],
+    ['ITC not to claim', money(s.not_to_claim_tax ?? 0)],
+    ['Carry-forward resolved', s.cf_resolved ?? 0],
+    ['Carry-forward still pending', s.cf_pending ?? 0],
   ];
-  return { name: 'Summary', rows, columnWidths: [42, 22], headerRow: false, autoFilter: false };
+  return { name: 'Summary', rows, columnWidths: [44, 22], headerRow: false, autoFilter: false };
 }
 
 function vendorSheet(result: ReconResult): XlsxSheetInput {
   const rows: XlsxRow[] = [
-    ['Supplier', 'Supplier GSTIN', 'Docs', 'Matched', 'Issues', 'Portal Tax', 'Books Tax', 'Tax Diff'],
+    ['Supplier', 'Supplier GSTIN', 'Docs', 'Matched', 'Issues', 'Portal Tax', 'Books Tax', 'Tax Diff', 'ITC at Risk', 'Not to Claim'],
     ...result.vendors.map((v): XlsxRow => [
       v.supplier_name, v.supplier_gstin, v.docs, v.matched, v.issues,
       money(v.portal_tax), money(v.books_tax), money(v.tax_diff),
+      money(v.at_risk_tax ?? 0), money(v.not_to_claim_tax ?? 0),
     ]),
   ];
-  return { name: 'Vendor Summary', rows, columnWidths: [30, 18, 10, 10, 10, 15, 15, 15] };
+  return { name: 'Vendor Summary', rows, columnWidths: [30, 18, 10, 10, 10, 15, 15, 15, 15, 15] };
 }
 
 function documentsSheet(name: string, rows: ReconRow[], manual: ManualOverrides): XlsxSheetInput {
@@ -121,7 +146,7 @@ function documentsSheet(name: string, rows: ReconRow[], manual: ManualOverrides)
 }
 
 export function vendorRowsOf(result: ReconResult, gstin: string): ReconRow[] {
-  return result.rows.filter((r) => (r.portal?.supplier_gstin || r.books?.supplier_gstin || '') === gstin);
+  return result.rows.filter((r) => ((r.portal ?? r.books ?? r.gstr2a ?? r.gstr2b)?.supplier_gstin || '') === gstin);
 }
 
 /** Full workbook: Summary + Documents + Vendor Summary. */
@@ -131,7 +156,7 @@ export function fullWorkbookSheets(result: ReconResult, meta: ReconExportMeta, m
 
 /** Mismatches-only workbook: Summary + issue documents. */
 export function mismatchWorkbookSheets(result: ReconResult, meta: ReconExportMeta, manual: ManualOverrides = {}): XlsxSheetInput[] {
-  const issues = result.rows.filter((r) => effectiveStatus(r, manual) !== 'matched');
+  const issues = result.rows.filter((r) => !isCleanStatus(effectiveStatus(r, manual)));
   return [summarySheet(result, meta, manual), documentsSheet('Mismatches', issues, manual)];
 }
 
@@ -163,9 +188,23 @@ export function vendorWorkbookSheets(
       ['Portal tax', money(vendor?.portal_tax)],
       ['Books tax', money(vendor?.books_tax)],
       ['Tax difference', money(vendor?.tax_diff)],
+      ['ITC at risk', money(vendor?.at_risk_tax ?? 0)],
     ],
   };
   return [summary, documentsSheet('Documents', rows, manual)];
+}
+
+/** Vendor email import Excel template (pre-filled with current vendors if supplied). */
+export async function buildVendorEmailTemplateXlsx(
+  vendors: Array<{ supplier_gstin: string; supplier_name: string; email?: string }> = [],
+): Promise<Uint8Array> {
+  const rows: XlsxRow[] = [
+    ['Supplier GSTIN', 'Supplier Name', 'Email'],
+    ...(vendors.length > 0
+      ? vendors.map((v): XlsxRow => [v.supplier_gstin, v.supplier_name, v.email || ''])
+      : [['29AABCN5544K1Z7', 'Sample Traders Pvt Ltd', 'accounts@sampletraders.in']]),
+  ];
+  return buildXlsx([{ name: 'Vendor Emails', rows, columnWidths: [20, 32, 34] }]);
 }
 
 export async function buildReconXlsx(
@@ -191,8 +230,12 @@ export async function buildAllVendorsZip(
   manual: ManualOverrides = {},
 ): Promise<Uint8Array> {
   const files = [];
+  const usedNames = new Map<string, number>();
   for (const v of result.vendors) {
-    const label = (v.supplier_gstin || v.supplier_name || 'vendor').replace(/[^\w.-]+/g, '_');
+    const base = (v.supplier_gstin || v.supplier_name || 'vendor').replace(/[^\w.-]+/g, '_');
+    const seen = usedNames.get(base) ?? 0;
+    usedNames.set(base, seen + 1);
+    const label = seen === 0 ? base : `${base}_${seen + 1}`;
     files.push({
       name: `gst-recon-${label}.xlsx`,
       data: await buildReconXlsx('vendor', result, meta, manual, v.supplier_gstin),

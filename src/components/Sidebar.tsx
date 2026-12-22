@@ -129,6 +129,7 @@ const NAV_ENTRIES: NavEntry[] = [
     icon: Wrench,
     children: [
       { id: 'returns', label: 'GST Returns (1/3B/2B/4/9)', icon: FileSpreadsheet },
+      { id: 'returns', subTab: 'recon', label: 'GST Recon (2A/2B/IMS)', icon: ShieldCheck },
       { id: 'inventory_adv', label: 'Batch, Transfer & OCR', icon: Layers },
       { id: 'audit', label: 'Audit Trail', icon: History },
     ],
