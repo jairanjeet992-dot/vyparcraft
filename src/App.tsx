@@ -14,6 +14,7 @@ import { PaymentsExpensesView } from './components/PaymentsExpensesView';
 import { ReportsView } from './components/ReportsView';
 import { Sidebar, type NavTab } from './components/Sidebar';
 import { TaxAssistantView } from './components/TaxAssistantView';
+import { getCompanyNumPref } from './utils/appPrefs';
 import type {
   AppUser,
   AuditTrail,
@@ -161,6 +162,11 @@ export function App() {
   }, []);
 
   const activeCompany = companies.find((c) => c.id === activeCompanyId) ?? companies[0] ?? null;
+
+  useEffect(() => {
+    const savedZoom = getCompanyNumPref('vyparcraft_zoom', 100, activeCompanyId);
+    document.documentElement.style.fontSize = `${Math.max(85, Math.min(125, savedZoom))}%`;
+  }, [activeCompanyId]);
 
   if (loading || !activeCompany) {
     return (

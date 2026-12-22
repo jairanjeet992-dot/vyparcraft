@@ -4,14 +4,18 @@ import { api, formatINR } from '../api';
 import { getPrintSettings, PRINT_PRESETS, savePrintSettings, type PrintDesignPreset, type PrintSettings } from '../utils/printSettings';
 import {
   BUSINESS_PRESETS,
+  getCompanyBoolPref,
+  getCompanyNumPref,
   getInvoiceNumberConfig,
   getVyaparPrefs,
   saveInvoiceNumberConfig,
   saveVyaparPrefs,
+  setCompanyBoolPref,
+  setCompanyNumPref,
   type InvoiceNumberConfig,
   type VyaparPrefs,
 } from '../utils/appPrefs';
-import type { AppUser, AuditTrail, Company, TaxRegime, UserRole } from '../types';
+import type { AppUser, AuditTrail, Company, EinvoiceMode, RegistrationType, UserRole } from '../types';
 
 export function AuditView({ trails }: { trails: AuditTrail[] }) {
   return (
@@ -94,13 +98,31 @@ export function SettingsView({ company, states, users, onRefresh, onSelectCompan
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('GENERAL');
   const [settingsSearch, setSettingsSearch] = useState('');
 
+  const initRegType = (c: Company): RegistrationType =>
+    c.registration_type || (c.tax_regime === 'composition' ? 'composition' : 'regular');
+
   const [name, setName] = useState(company.name);
   const [gstin, setGstin] = useState(company.gstin);
   const [stateCode, setStateCode] = useState(company.state_code);
-  const [taxRegime, setTaxRegime] = useState<TaxRegime>(company.tax_regime);
+  const [registrationType, setRegistrationType] = useState<RegistrationType>(() => initRegType(company));
+  const [annualTurnover, setAnnualTurnover] = useState<number>(Number(company.annual_turnover || 0));
+  const [einvoiceEnabled, setEinvoiceEnabled] = useState<boolean>(Boolean(company.einvoice_enabled));
+  const [einvoiceMode, setEinvoiceMode] = useState<EinvoiceMode>(company.einvoice_mode === 'manual' ? 'manual' : 'json_export');
+  const [ewayEnabled, setEwayEnabled] = useState<boolean>(company.eway_enabled !== 0 && company.eway_enabled !== false);
+  const [ewayThreshold, setEwayThreshold] = useState<number>(Number(company.eway_threshold) > 0 ? Number(company.eway_threshold) : 50000);
+  const [compositionRate, setCompositionRate] = useState<1 | 5 | 6>(
+    company.composition_rate === 5 || company.composition_rate === 6 ? company.composition_rate : 1,
+  );
+  const [tdsEnabled, setTdsEnabled] = useState<boolean>(Boolean(company.tds_enabled));
+  const [tcsEnabled, setTcsEnabled] = useState<boolean>(Boolean(company.tcs_enabled));
+  const [reverseChargeEnabled, setReverseChargeEnabled] = useState<boolean>(Boolean(company.reverse_charge_enabled));
+  const [cessEnabled, setCessEnabled] = useState<boolean>(company.cess_enabled !== 0 && company.cess_enabled !== false);
+  const [stopNegStock, setStopNegStock] = useState<boolean>(company.stop_negative_stock !== 0 && company.stop_negative_stock !== false);
+  const [auditLoggingEnabled, setAuditLoggingEnabled] = useState<boolean>(company.audit_logging_enabled !== 0 && company.audit_logging_enabled !== false);
   const [booksLockedUntil, setBooksLockedUntil] = useState(company.books_locked_until || '');
   const [address, setAddress] = useState(company.address);
   const [saved, setSaved] = useState(false);
+  const [saveError, setSaveError] = useState('');
 
   const [newName, setNewName] = useState('');
   const [newGstin, setNewGstin] = useState('');
@@ -129,76 +151,123 @@ export function SettingsView({ company, states, users, onRefresh, onSelectCompan
     setTimeout(() => setPrintSaved(false), 1800);
   };
 
-  // VyaparApp-style GENERAL toggles persisted locally
-  const [decimals, setDecimals] = useState(() => Number(localStorage.getItem('vyparcraft_decimals') || 2));
-  const [showGstin, setShowGstin] = useState(() => loadBoolPref('vyparcraft_show_gstin', true));
-  const [stopNegStock, setStopNegStock] = useState(() => loadBoolPref('vyparcraft_stop_neg_stock', true));
-  const [enableEstimate, setEnableEstimate] = useState(() => loadBoolPref('vyparcraft_mod_estimate', true));
-  const [enableProforma, setEnableProforma] = useState(() => loadBoolPref('vyparcraft_mod_proforma', true));
-  const [enableOrder, setEnableOrder] = useState(() => loadBoolPref('vyparcraft_mod_order', true));
-  const [enableChallan, setEnableChallan] = useState(() => loadBoolPref('vyparcraft_mod_challan', true));
-  const [enableGodown, setEnableGodown] = useState(() => loadBoolPref('vyparcraft_mod_godown', true));
-  const [auditTrailOn, setAuditTrailOn] = useState(() => loadBoolPref('vyparcraft_audit_on', true));
-  const [zoomPct, setZoomPct] = useState(() => Number(localStorage.getItem('vyparcraft_zoom') || 100));
+  // Per-company GENERAL toggles persisted locally scoped by company.id
+  const [decimals, setDecimals] = useState(() => getCompanyNumPref('vyparcraft_decimals', 2, company.id));
+  const [showGstin, setShowGstin] = useState(() => getCompanyBoolPref('vyparcraft_show_gstin', true, company.id));
+  const [enableEstimate, setEnableEstimate] = useState(() => getCompanyBoolPref('vyparcraft_mod_estimate', true, company.id));
+  const [enableProforma, setEnableProforma] = useState(() => getCompanyBoolPref('vyparcraft_mod_proforma', true, company.id));
+  const [enableOrder, setEnableOrder] = useState(() => getCompanyBoolPref('vyparcraft_mod_order', true, company.id));
+  const [enableChallan, setEnableChallan] = useState(() => getCompanyBoolPref('vyparcraft_mod_challan', true, company.id));
+  const [zoomPct, setZoomPct] = useState(() => getCompanyNumPref('vyparcraft_zoom', 100, company.id));
   const [zoomApplied, setZoomApplied] = useState(false);
 
-  // VyaparApp-style Settings tabs state
+  // Per-company Settings tabs state
   const [txMsgSale, setTxMsgSale] = useState(() => localStorage.getItem('vyparcraft_msg_sale') || 'Namaste {party}, thank you for shopping with {company}. Invoice {invoice_no} for {amount} is ready.');
   const [txMsgPayment, setTxMsgPayment] = useState(() => localStorage.getItem('vyparcraft_msg_pay') || 'Namaste {party}, we received {amount} against {invoice_no}. Thank you! - {company}');
   const [txMsgReminder, setTxMsgReminder] = useState(() => localStorage.getItem('vyparcraft_msg_rem') || 'Namaste {party}, gentle reminder for pending balance {amount} due to {company}.');
-  const [partyLoyalty, setPartyLoyalty] = useState(() => loadBoolPref('vyparcraft_party_loyalty', true));
-  const [partyCreditLimit, setPartyCreditLimit] = useState(() => loadBoolPref('vyparcraft_party_credit_limit', true));
-  const [partyCustomFields, setPartyCustomFields] = useState(() => loadBoolPref('vyparcraft_party_fields', false));
-  const [itemBarcode, setItemBarcode] = useState(() => loadBoolPref('vyparcraft_item_barcode', true));
-  const [itemBatchSerial, setItemBatchSerial] = useState(() => loadBoolPref('vyparcraft_item_batch', true));
-  const [itemLowStockThreshold, setItemLowStockThreshold] = useState(() => Number(localStorage.getItem('vyparcraft_item_low_stock') || 5));
+  const [partyLoyalty, setPartyLoyalty] = useState(() => getCompanyBoolPref('vyparcraft_party_loyalty', true, company.id));
+  const [partyCustomFields, setPartyCustomFields] = useState(() => getCompanyBoolPref('vyparcraft_party_fields', false, company.id));
+  const [itemBatchSerial, setItemBatchSerial] = useState(() => getCompanyBoolPref('vyparcraft_item_batch', true, company.id));
+  const [itemLowStockThreshold, setItemLowStockThreshold] = useState(() => getCompanyNumPref('vyparcraft_item_low_stock', 5, company.id));
   const [serviceReminderDays, setServiceReminderDays] = useState(() => Number(localStorage.getItem('vyparcraft_srv_days') || 7));
   const [serviceReminderMsg, setServiceReminderMsg] = useState(() => localStorage.getItem('vyparcraft_srv_msg') || 'Reminder: Your scheduled service / AMC is due on {due_date}.');
   const [multiCurrencyEnabled, setMultiCurrencyEnabled] = useState(() => loadBoolPref('vyparcraft_multi_ccy', true));
   const [usdRate, setUsdRate] = useState(() => localStorage.getItem('vyparcraft_rate_usd') || '84.50');
   const [aedRate, setAedRate] = useState(() => localStorage.getItem('vyparcraft_rate_aed') || '23.00');
   const [tabSavedMsg, setTabSavedMsg] = useState('');
-  const [vPrefs, setVPrefs] = useState<VyaparPrefs>(() => getVyaparPrefs());
+  const [vPrefs, setVPrefs] = useState<VyaparPrefs>(() => getVyaparPrefs(company.id));
+
+  // Reload all DB + localStorage settings whenever active company switches
+  useEffect(() => {
+    setName(company.name);
+    setGstin(company.gstin);
+    setStateCode(company.state_code);
+    setRegistrationType(initRegType(company));
+    setAnnualTurnover(Number(company.annual_turnover || 0));
+    setEinvoiceEnabled(Boolean(company.einvoice_enabled));
+    setEinvoiceMode(company.einvoice_mode === 'manual' ? 'manual' : 'json_export');
+    setEwayEnabled(company.eway_enabled !== 0 && company.eway_enabled !== false);
+    setEwayThreshold(Number(company.eway_threshold) > 0 ? Number(company.eway_threshold) : 50000);
+    setCompositionRate(company.composition_rate === 5 || company.composition_rate === 6 ? company.composition_rate : 1);
+    setTdsEnabled(Boolean(company.tds_enabled));
+    setTcsEnabled(Boolean(company.tcs_enabled));
+    setReverseChargeEnabled(Boolean(company.reverse_charge_enabled));
+    setCessEnabled(company.cess_enabled !== 0 && company.cess_enabled !== false);
+    setStopNegStock(company.stop_negative_stock !== 0 && company.stop_negative_stock !== false);
+    setAuditLoggingEnabled(company.audit_logging_enabled !== 0 && company.audit_logging_enabled !== false);
+    setBooksLockedUntil(company.books_locked_until || '');
+    setAddress(company.address);
+    setInvNumCfg(getInvoiceNumberConfig(company.id));
+    setVPrefs(getVyaparPrefs(company.id));
+    setDecimals(getCompanyNumPref('vyparcraft_decimals', 2, company.id));
+    setShowGstin(getCompanyBoolPref('vyparcraft_show_gstin', true, company.id));
+    setEnableEstimate(getCompanyBoolPref('vyparcraft_mod_estimate', true, company.id));
+    setEnableProforma(getCompanyBoolPref('vyparcraft_mod_proforma', true, company.id));
+    setEnableOrder(getCompanyBoolPref('vyparcraft_mod_order', true, company.id));
+    setEnableChallan(getCompanyBoolPref('vyparcraft_mod_challan', true, company.id));
+    setZoomPct(getCompanyNumPref('vyparcraft_zoom', 100, company.id));
+    setPartyLoyalty(getCompanyBoolPref('vyparcraft_party_loyalty', true, company.id));
+    setPartyCustomFields(getCompanyBoolPref('vyparcraft_party_fields', false, company.id));
+    setItemBatchSerial(getCompanyBoolPref('vyparcraft_item_batch', true, company.id));
+    setItemLowStockThreshold(getCompanyNumPref('vyparcraft_item_low_stock', 5, company.id));
+  }, [company]);
 
   const patchVPrefs = (patch: Partial<VyaparPrefs>) => {
     const next = { ...vPrefs, ...patch };
     setVPrefs(next);
-    saveVyaparPrefs(next);
-    setTabSavedMsg('Preference saved');
-    setTimeout(() => setTabSavedMsg(''), 1600);
+    saveVyaparPrefs(next, company.id);
+    setTabSavedMsg('Preference saved for ' + company.name);
+    setTimeout(() => setTabSavedMsg(''), 1800);
   };
 
   useEffect(() => {
     if (window.vyparcraftDesktop) {
       void window.vyparcraftDesktop.storeGet('autoLaunch').then((v) => setAutoLaunch(Boolean(v)));
     }
-    const savedZoom = Number(localStorage.getItem('vyparcraft_zoom') || 100);
-    if (savedZoom && savedZoom !== 100) {
-      document.documentElement.style.zoom = `${savedZoom}%`;
-    }
   }, []);
 
   const togglePref = (key: string, next: boolean, setter: (v: boolean) => void) => {
     setter(next);
-    localStorage.setItem(key, String(next));
+    setCompanyBoolPref(key, next, company.id);
+  };
+
+  const persistCompanyPatch = async (patch: Partial<Company>) => {
+    setSaveError('');
+    try {
+      await api.updateCompany(company.id, patch);
+      setSaved(true);
+      setTimeout(() => setSaved(false), 2200);
+      await onRefresh();
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Failed to save company settings');
+    }
   };
 
   const handleSaveCompany = async (e: React.FormEvent) => {
     e.preventDefault();
     const st = states.find((s) => s.code === stateCode);
-    await api.updateCompany(company.id, {
-      ...company,
+    await persistCompanyPatch({
       name,
-      gstin,
+      gstin: registrationType === 'unregistered' ? '' : gstin,
       state_code: stateCode,
       state_name: st?.name ?? company.state_name,
-      tax_regime: taxRegime,
+      registration_type: registrationType,
+      tax_regime: registrationType === 'composition' ? 'composition' : 'regular',
+      annual_turnover: annualTurnover,
+      einvoice_enabled: registrationType === 'composition' || registrationType === 'unregistered' ? false : einvoiceEnabled,
+      einvoice_mode: einvoiceMode === 'manual' ? 'manual' : 'json_export',
+      eway_enabled: ewayEnabled,
+      eway_threshold: ewayThreshold,
+      composition_rate: compositionRate,
+      tds_enabled: tdsEnabled,
+      tcs_enabled: tcsEnabled,
+      reverse_charge_enabled: reverseChargeEnabled,
+      cess_enabled: cessEnabled,
+      stop_negative_stock: stopNegStock,
+      audit_logging_enabled: auditLoggingEnabled,
       books_locked_until: booksLockedUntil,
       address,
     });
-    setSaved(true);
-    setTimeout(() => setSaved(false), 2500);
-    await onRefresh();
   };
 
   const handleCreateCompany = async (e: React.FormEvent) => {
@@ -318,7 +387,7 @@ export function SettingsView({ company, states, users, onRefresh, onSelectCompan
                     onChange={(e) => {
                       const v = Math.min(4, Math.max(0, Number(e.target.value)));
                       setDecimals(v);
-                      localStorage.setItem('vyparcraft_decimals', String(v));
+                      setCompanyNumPref('vyparcraft_decimals', v, company.id);
                     }}
                     className="w-14 border border-slate-300 rounded px-2 py-1 text-xs text-center"
                   />
@@ -329,13 +398,21 @@ export function SettingsView({ company, states, users, onRefresh, onSelectCompan
                   GSTIN Number on Invoices
                 </label>
                 <label className="flex items-center gap-2 text-xs text-slate-700">
-                  <input type="checkbox" checked={stopNegStock} onChange={(e) => togglePref('vyparcraft_stop_neg_stock', e.target.checked, setStopNegStock)} />
-                  Stop Sale on Negative Stock
+                  <input
+                    type="checkbox"
+                    checked={stopNegStock}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setStopNegStock(next);
+                      void persistCompanyPatch({ stop_negative_stock: next });
+                    }}
+                  />
+                  Stop Sale on Negative Stock (backend-enforced)
                 </label>
               </div>
 
               <div className="space-y-2.5">
-                <h3 className="text-sm font-bold text-slate-900 border-b border-slate-200 pb-2">More Transactions</h3>
+                <h3 className="text-sm font-bold text-slate-900 border-b border-slate-200 pb-2">More Transactions (Sidebar)</h3>
                 <label className="flex items-center gap-2 text-xs text-slate-700">
                   <input type="checkbox" checked={enableEstimate} onChange={(e) => togglePref('vyparcraft_mod_estimate', e.target.checked, setEnableEstimate)} />
                   Estimate / Quotation
@@ -355,7 +432,7 @@ export function SettingsView({ company, states, users, onRefresh, onSelectCompan
               </div>
             </div>
 
-            {/* Column 2: Multi Firm + Godown */}
+            {/* Column 2: Multi Firm + Compliance quick link */}
             <div className="space-y-6">
               <div className="space-y-3">
                 <h3 className="text-sm font-bold text-slate-900 border-b border-slate-200 pb-2">Multi Firm</h3>
@@ -364,7 +441,7 @@ export function SettingsView({ company, states, users, onRefresh, onSelectCompan
                     <p className="font-bold text-slate-900">{company.name}</p>
                     <p className="text-[11px] text-slate-500">{company.gstin || 'Unregistered'} • {company.state_name}</p>
                   </div>
-                  <span className="px-2 py-0.5 rounded bg-blue-100 text-blue-700 text-[10px] font-bold">DEFAULT</span>
+                  <span className="px-2 py-0.5 rounded bg-blue-100 text-blue-700 text-[10px] font-bold uppercase">{registrationType}</span>
                 </div>
                 <button
                   type="button"
@@ -376,14 +453,19 @@ export function SettingsView({ company, states, users, onRefresh, onSelectCompan
               </div>
 
               <div className="space-y-2.5">
-                <h3 className="text-sm font-bold text-slate-900 border-b border-slate-200 pb-2">Stock Transfer Between Godowns</h3>
-                <p className="text-xs text-slate-500">
-                  Manage stores/godowns and transfer stock seamlessly across branches.
-                </p>
-                <label className="flex items-center gap-2 text-xs text-slate-700">
-                  <input type="checkbox" checked={enableGodown} onChange={(e) => togglePref('vyparcraft_mod_godown', e.target.checked, setEnableGodown)} />
-                  Godown management &amp; Stock transfer
-                </label>
+                <h3 className="text-sm font-bold text-slate-900 border-b border-slate-200 pb-2">Compliance Summary</h3>
+                <div className="text-xs text-slate-600 space-y-1 bg-slate-50 border border-slate-200 rounded-lg p-3">
+                  <div>Registration: <strong className="capitalize text-slate-900">{registrationType}</strong></div>
+                  <div>E-Invoice: <strong className={einvoiceEnabled ? 'text-emerald-700' : 'text-slate-500'}>{einvoiceEnabled ? `ON (${einvoiceMode})` : 'OFF'}</strong></div>
+                  <div>E-Way Bill: <strong className={ewayEnabled ? 'text-emerald-700' : 'text-slate-500'}>{ewayEnabled ? `ON (≥ ₹${ewayThreshold.toLocaleString('en-IN')})` : 'OFF'}</strong></div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSettingsTab('TAXES & GST')}
+                  className="text-xs font-semibold text-blue-600 hover:underline"
+                >
+                  Open Compliance Settings →
+                </button>
               </div>
             </div>
 
@@ -392,8 +474,16 @@ export function SettingsView({ company, states, users, onRefresh, onSelectCompan
               <div className="space-y-3">
                 <h3 className="text-sm font-bold text-slate-900 border-b border-slate-200 pb-2">Backup &amp; History</h3>
                 <label className="flex items-center gap-2 text-xs text-slate-700">
-                  <input type="checkbox" checked={auditTrailOn} onChange={(e) => togglePref('vyparcraft_audit_on', e.target.checked, setAuditTrailOn)} />
-                  Audit Trail (Immutable Log)
+                  <input
+                    type="checkbox"
+                    checked={auditLoggingEnabled}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setAuditLoggingEnabled(next);
+                      void persistCompanyPatch({ audit_logging_enabled: next });
+                    }}
+                  />
+                  Audit Trail Logging (starts/stops backend log &amp; menu)
                 </label>
                 {window.vyparcraftDesktop && (
                   <label className="flex items-center gap-2 text-xs text-slate-700">
@@ -419,12 +509,12 @@ export function SettingsView({ company, states, users, onRefresh, onSelectCompan
 
               <div className="space-y-3">
                 <h3 className="text-sm font-bold text-slate-900 border-b border-slate-200 pb-2">Customize Your View</h3>
-                <p className="text-xs text-slate-500">Choose Your Screen Zoom/Scale ({zoomPct}%)</p>
+                <p className="text-xs text-slate-500">Screen Scale for {company.name} ({zoomPct}%)</p>
                 <div className="flex items-center gap-3">
                   <input
                     type="range"
-                    min={70}
-                    max={130}
+                    min={85}
+                    max={125}
                     step={5}
                     value={zoomPct}
                     onChange={(e) => setZoomPct(Number(e.target.value))}
@@ -433,8 +523,8 @@ export function SettingsView({ company, states, users, onRefresh, onSelectCompan
                   <button
                     type="button"
                     onClick={() => {
-                      localStorage.setItem('vyparcraft_zoom', String(zoomPct));
-                      document.documentElement.style.zoom = `${zoomPct}%`;
+                      setCompanyNumPref('vyparcraft_zoom', zoomPct, company.id);
+                      document.documentElement.style.fontSize = `${zoomPct}%`;
                       setZoomApplied(true);
                       setTimeout(() => setZoomApplied(false), 2000);
                     }}
@@ -443,7 +533,7 @@ export function SettingsView({ company, states, users, onRefresh, onSelectCompan
                     Apply
                   </button>
                 </div>
-                {zoomApplied && <p className="text-[11px] text-emerald-600 font-medium">Zoom set to {zoomPct}%</p>}
+                {zoomApplied && <p className="text-[11px] text-emerald-600 font-medium">Scale saved to {zoomPct}% for {company.name}</p>}
               </div>
 
               <div className="space-y-2">
@@ -454,7 +544,6 @@ export function SettingsView({ company, states, users, onRefresh, onSelectCompan
                       key={bp.id}
                       type="button"
                       onClick={() => {
-                        togglePref('vyparcraft_mod_godown', bp.enableGodown, setEnableGodown);
                         togglePref('vyparcraft_mod_estimate', bp.enableEstimate, setEnableEstimate);
                         localStorage.setItem('vyparcraft_default_hsn', bp.defaultHsn);
                         setPresetMsg(`Applied ${bp.label} preset`);
@@ -812,19 +901,203 @@ export function SettingsView({ company, states, users, onRefresh, onSelectCompan
 
         {settingsTab === 'TAXES & GST' && (
           <div className="space-y-6 max-w-3xl">
+            <form onSubmit={handleSaveCompany} className="space-y-5">
+              <div className="flex items-center justify-between border-b pb-2">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">Compliance &amp; GST Setup ({company.name})</h3>
+                  <p className="text-xs text-slate-500">All rules below are stored per company in the database and enforced on the backend.</p>
+                </div>
+              </div>
+
+              {saveError && (
+                <div className="bg-rose-50 border border-rose-200 text-rose-700 rounded-lg px-3 py-2 text-xs font-medium">
+                  {saveError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">Legal Name</label>
+                  <input value={name} onChange={(e) => setName(e.target.value)} required className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm" />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                    GSTIN {registrationType === 'unregistered' && <span className="text-slate-400">(not required)</span>}
+                  </label>
+                  <input
+                    value={registrationType === 'unregistered' ? '' : gstin}
+                    onChange={(e) => setGstin(e.target.value.toUpperCase())}
+                    disabled={registrationType === 'unregistered'}
+                    placeholder={registrationType === 'unregistered' ? 'Not required for unregistered' : '29ABCDE1234F1Z5'}
+                    className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm uppercase disabled:bg-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">Home State</label>
+                  <select value={stateCode} onChange={(e) => setStateCode(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm">
+                    {states.map((s) => (
+                      <option key={s.code} value={s.code}>{s.code} - {s.name}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">Registration Type</label>
+                  <select
+                    value={registrationType}
+                    onChange={(e) => {
+                      const next = e.target.value as RegistrationType;
+                      setRegistrationType(next);
+                      if (next === 'composition' || next === 'unregistered') {
+                        setEinvoiceEnabled(false);
+                      }
+                    }}
+                    className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white"
+                  >
+                    <option value="regular">Regular (Tax Invoice + ITC)</option>
+                    <option value="composition">Composition Scheme (Bill of Supply)</option>
+                    <option value="unregistered">Unregistered (No GSTIN / No GST / No Returns)</option>
+                    <option value="sez">SEZ (Special Economic Zone)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">Annual Turnover (₹)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={annualTurnover}
+                    onChange={(e) => setAnnualTurnover(Math.max(0, Number(e.target.value) || 0))}
+                    placeholder="e.g. 50000000"
+                    className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+                  />
+                  {annualTurnover > 50000000 && (
+                    <p className="text-[11px] text-amber-700 mt-1 font-medium">
+                      Turnover exceeds ₹5 Cr — E-Invoicing &amp; 6-digit HSN are mandatory for B2B.
+                    </p>
+                  )}
+                </div>
+                {registrationType === 'composition' && (
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">Composition Tax Rate</label>
+                    <select
+                      value={compositionRate}
+                      onChange={(e) => setCompositionRate(Number(e.target.value) as 1 | 5 | 6)}
+                      className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white"
+                    >
+                      <option value={1}>1% (Traders / Manufacturers)</option>
+                      <option value={5}>5% (Restaurants)</option>
+                      <option value={6}>6% (Service Providers)</option>
+                    </select>
+                  </div>
+                )}
+                <div className="md:col-span-2">
+                  <label className="block text-xs font-medium text-slate-600 mb-1">Registered Address</label>
+                  <input value={address} onChange={(e) => setAddress(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm" />
+                </div>
+              </div>
+
+              {/* E-Invoice & E-Way Bill */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 bg-slate-50 rounded-xl border border-slate-200 p-4">
+                <div className="space-y-2.5">
+                  <label className="flex items-center gap-2 text-xs font-bold text-slate-900 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={einvoiceEnabled}
+                      disabled={registrationType === 'composition' || registrationType === 'unregistered'}
+                      onChange={(e) => setEinvoiceEnabled(e.target.checked)}
+                      className="accent-indigo-600"
+                    />
+                    Enable E-Invoice (B2B only)
+                  </label>
+                  {(registrationType === 'composition' || registrationType === 'unregistered') && (
+                    <p className="text-[11px] text-amber-700">Blocked for {registrationType} businesses.</p>
+                  )}
+                  <div>
+                    <label className="block text-[11px] text-slate-600 mb-1">E-Invoice Mode</label>
+                    <select
+                      value={einvoiceMode}
+                      disabled={!einvoiceEnabled}
+                      onChange={(e) => setEinvoiceMode(e.target.value as EinvoiceMode)}
+                      className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs bg-white disabled:bg-slate-100"
+                    >
+                      <option value="json_export">JSON Export (Upload to IRP portal)</option>
+                      <option value="manual">Manual IRN Entry</option>
+                      <option value="gsp" disabled>GSP API Auto-Sync (Coming Soon)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="space-y-2.5">
+                  <label className="flex items-center gap-2 text-xs font-bold text-slate-900 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={ewayEnabled}
+                      onChange={(e) => setEwayEnabled(e.target.checked)}
+                      className="accent-emerald-600"
+                    />
+                    Enable E-Way Bill Reminders
+                  </label>
+                  <div>
+                    <label className="block text-[11px] text-slate-600 mb-1">E-Way Threshold (₹)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      disabled={!ewayEnabled}
+                      value={ewayThreshold}
+                      onChange={(e) => setEwayThreshold(Math.max(0, Number(e.target.value) || 0))}
+                      className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs bg-white disabled:bg-slate-100"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Company-level statutory flags */}
+              <div className="bg-slate-50 rounded-xl border border-slate-200 p-4 space-y-3">
+                <h4 className="text-xs font-bold text-slate-900 uppercase">Company Statutory Flags</h4>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs text-slate-700">
+                  <label className="flex items-center gap-2 bg-white px-3 py-2 rounded-lg border border-slate-200 cursor-pointer">
+                    <input type="checkbox" checked={cessEnabled} onChange={(e) => setCessEnabled(e.target.checked)} className="accent-blue-600" />
+                    <span className="font-medium">Enable GST Cess (backend-enforced)</span>
+                  </label>
+                  <label className="flex items-center gap-2 bg-white px-3 py-2 rounded-lg border border-slate-200 cursor-pointer">
+                    <input type="checkbox" checked={stopNegStock} onChange={(e) => setStopNegStock(e.target.checked)} className="accent-blue-600" />
+                    <span className="font-medium">Stop Negative Stock (backend-enforced)</span>
+                  </label>
+                  <label className="flex items-center gap-2 bg-white px-3 py-2 rounded-lg border border-slate-200 cursor-pointer">
+                    <input type="checkbox" checked={reverseChargeEnabled} onChange={(e) => setReverseChargeEnabled(e.target.checked)} className="accent-amber-600" />
+                    <span className="font-medium">Reverse Charge (RCM — <em className="text-amber-700">note only</em>)</span>
+                  </label>
+                  <label className="flex items-center gap-2 bg-white px-3 py-2 rounded-lg border border-slate-200 cursor-pointer">
+                    <input type="checkbox" checked={tdsEnabled} onChange={(e) => setTdsEnabled(e.target.checked)} className="accent-amber-600" />
+                    <span className="font-medium">TDS (194C/194J — <em className="text-amber-700">note only</em>)</span>
+                  </label>
+                  <label className="flex items-center gap-2 bg-white px-3 py-2 rounded-lg border border-slate-200 cursor-pointer">
+                    <input type="checkbox" checked={tcsEnabled} onChange={(e) => setTcsEnabled(e.target.checked)} className="accent-amber-600" />
+                    <span className="font-medium">TCS (206C — <em className="text-amber-700">note only</em>)</span>
+                  </label>
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  Items marked <em>note only</em> print on invoices for reference and are <strong>not</strong> auto-posted into ledger or GSTR tax totals.
+                </p>
+              </div>
+
+              <div className="flex items-center gap-3">
+                <button type="submit" className="inline-flex items-center gap-2 bg-rose-600 hover:bg-rose-700 text-white px-4 py-2 rounded-lg text-sm font-medium">
+                  <Save className="w-4 h-4" /> Save Compliance Settings
+                </button>
+                {saved && <span className="text-sm text-emerald-600 font-medium">Saved for {company.name}!</span>}
+              </div>
+            </form>
+
             <div className="bg-slate-50 rounded-xl border border-slate-200 p-5 space-y-3">
               <div className="flex items-center justify-between border-b border-slate-200 pb-2">
-                <h3 className="text-sm font-bold text-slate-900">GST, Reverse Charge, TCS &amp; TDS Controls</h3>
+                <h3 className="text-sm font-bold text-slate-900">Invoice Form Columns ({company.name})</h3>
                 {tabSavedMsg && <span className="text-xs font-semibold text-emerald-600">{tabSavedMsg}</span>}
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 text-xs text-slate-700">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs text-slate-700">
                 {[
-                  { k: 'enableGst', label: 'Enable GST Tax Columns' },
-                  { k: 'enableHsn', label: 'Enable HSN / SAC Code Column' },
-                  { k: 'enablePlaceOfSupply', label: 'Enable Place of Supply' },
-                  { k: 'enableReverseCharge', label: 'Reverse Charge Mechanism (RCM)' },
-                  { k: 'enableTcs', label: 'Enable TCS (Sec 206C)' },
-                  { k: 'enableTds', label: 'Enable TDS (Sec 194C/194J)' },
+                  { k: 'enableGst', label: 'Show GST Tax Columns' },
+                  { k: 'enableHsn', label: 'Show HSN / SAC Column' },
+                  { k: 'enablePlaceOfSupply', label: 'Show Place of Supply' },
                 ].map((opt) => (
                   <label key={opt.k} className="flex items-center gap-2 bg-white px-3 py-2 rounded-lg border border-slate-200 cursor-pointer">
                     <input
@@ -838,45 +1111,6 @@ export function SettingsView({ company, states, users, onRefresh, onSelectCompan
                 ))}
               </div>
             </div>
-
-          <form onSubmit={handleSaveCompany} className="space-y-4">
-            <h3 className="text-base font-bold text-slate-900 border-b pb-2">Company &amp; GST Compliance Setup</h3>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1">Legal Name</label>
-                <input value={name} onChange={(e) => setName(e.target.value)} required className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm" />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1">GSTIN</label>
-                <input value={gstin} onChange={(e) => setGstin(e.target.value.toUpperCase())} className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm uppercase" />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1">Home State</label>
-                <select value={stateCode} onChange={(e) => setStateCode(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm">
-                  {states.map((s) => (
-                    <option key={s.code} value={s.code}>{s.code} - {s.name}</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1">GST Tax Regime</label>
-                <select value={taxRegime} onChange={(e) => setTaxRegime(e.target.value as TaxRegime)} className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm">
-                  <option value="regular">Regular (Tax Invoice + ITC)</option>
-                  <option value="composition">Composition Scheme (Bill of Supply)</option>
-                </select>
-              </div>
-              <div className="md:col-span-2">
-                <label className="block text-xs font-medium text-slate-600 mb-1">Registered Address</label>
-                <input value={address} onChange={(e) => setAddress(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm" />
-              </div>
-            </div>
-            <div className="flex items-center gap-3">
-              <button type="submit" className="inline-flex items-center gap-2 bg-rose-600 hover:bg-rose-700 text-white px-4 py-2 rounded-lg text-sm font-medium">
-                <Save className="w-4 h-4" /> Save Settings
-              </button>
-              {saved && <span className="text-sm text-emerald-600 font-medium">Saved!</span>}
-            </div>
-          </form>
           </div>
         )}
 
@@ -949,15 +1183,9 @@ export function SettingsView({ company, states, users, onRefresh, onSelectCompan
                 <h3 className="font-semibold text-slate-800">Accounting &amp; GSTR-1 Controls</h3>
                 {tabSavedMsg && <span className="text-xs font-medium text-emerald-700">{tabSavedMsg}</span>}
               </div>
-              <label className="flex items-center justify-between py-1 cursor-pointer">
-                <span>Enable Accounting Module (Journal / Trial Balance)</span>
-                <input
-                  type="checkbox"
-                  checked={vPrefs.enableAccountingModule}
-                  onChange={(e) => patchVPrefs({ enableAccountingModule: e.target.checked })}
-                  className="w-4 h-4 accent-blue-600"
-                />
-              </label>
+              <p className="text-xs text-slate-500">
+                Trial Balance, P&amp;L, and Balance Sheet are always available under <strong>Financial Reports</strong>.
+              </p>
               <label className="flex items-center justify-between py-1 cursor-pointer">
                 <span>Show GSTR-1 Errors Validation Bar</span>
                 <input
@@ -1166,10 +1394,6 @@ export function SettingsView({ company, states, users, onRefresh, onSelectCompan
                 <input type="checkbox" checked={partyLoyalty} onChange={(e) => togglePref('vyparcraft_party_loyalty', e.target.checked, setPartyLoyalty)} className="w-4 h-4 accent-blue-600" />
               </label>
               <label className="flex items-center justify-between py-2 border-b border-slate-100 cursor-pointer">
-                <span>Enforce Credit Limit Warning on Sale</span>
-                <input type="checkbox" checked={partyCreditLimit} onChange={(e) => togglePref('vyparcraft_party_credit_limit', e.target.checked, setPartyCreditLimit)} className="w-4 h-4 accent-blue-600" />
-              </label>
-              <label className="flex items-center justify-between py-2 border-b border-slate-100 cursor-pointer">
                 <span>Shipping Address on Sale / Purchase Forms &amp; Print</span>
                 <input type="checkbox" checked={vPrefs.showShippingAddress} onChange={(e) => patchVPrefs({ showShippingAddress: e.target.checked })} className="w-4 h-4 accent-blue-600" />
               </label>
@@ -1226,10 +1450,6 @@ export function SettingsView({ company, states, users, onRefresh, onSelectCompan
             </div>
             <div className="space-y-3 text-sm">
               <label className="flex items-center justify-between py-2 border-b border-slate-100 cursor-pointer">
-                <span>Enable Barcode Scanning &amp; Label Printing</span>
-                <input type="checkbox" checked={itemBarcode} onChange={(e) => togglePref('vyparcraft_item_barcode', e.target.checked, setItemBarcode)} className="w-4 h-4 accent-blue-600" />
-              </label>
-              <label className="flex items-center justify-between py-2 border-b border-slate-100 cursor-pointer">
                 <span>Enable Batch No., Expiry &amp; Serial Tracking</span>
                 <input type="checkbox" checked={itemBatchSerial} onChange={(e) => togglePref('vyparcraft_item_batch', e.target.checked, setItemBatchSerial)} className="w-4 h-4 accent-blue-600" />
               </label>
@@ -1254,7 +1474,7 @@ export function SettingsView({ company, states, users, onRefresh, onSelectCompan
                   onChange={(e) => {
                     const v = Math.max(0, Number(e.target.value));
                     setItemLowStockThreshold(v);
-                    localStorage.setItem('vyparcraft_item_low_stock', String(v));
+                    setCompanyNumPref('vyparcraft_item_low_stock', v, company.id);
                   }}
                   className="w-24 border border-slate-300 rounded-lg px-3 py-1.5 text-sm text-right"
                 />

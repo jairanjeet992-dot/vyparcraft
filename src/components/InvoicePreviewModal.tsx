@@ -3,7 +3,7 @@ import { FileDown, Mail, Printer, Share2, X } from 'lucide-react';
 import { formatINR } from '../api';
 import { QrMatrixSvg } from './BarcodeQr';
 import { isUtgstState } from '../utils/hsnRates';
-import { buildSaleShareMessage, getVyaparPrefs, parseInvoiceMeta, saveVyaparPrefs } from '../utils/appPrefs';
+import { buildSaleShareMessage, getCompanyBoolPref, getVyaparPrefs, parseInvoiceMeta, saveVyaparPrefs } from '../utils/appPrefs';
 import {
   getPrintSettings,
   PRINT_PRESETS,
@@ -27,7 +27,9 @@ export function InvoicePreviewModal({ company, invoice, initialFormat, onClose }
     'Original for Recipient',
   );
   const [printCfg, setPrintCfg] = useState<PrintSettings>(() => getPrintSettings());
-  const [noPreviewAgain, setNoPreviewAgain] = useState<boolean>(() => getVyaparPrefs().noPostSavePreview);
+  const [noPreviewAgain, setNoPreviewAgain] = useState<boolean>(() => getVyaparPrefs(company.id).noPostSavePreview);
+  const showGstinPref = getCompanyBoolPref('vyparcraft_show_gstin', true, company.id);
+  const regType = company.registration_type || (company.tax_regime === 'composition' ? 'composition' : 'regular');
 
   const meta = parseInvoiceMeta(invoice.meta_json);
   const lineExtras = meta.line_extras || [];
@@ -65,8 +67,8 @@ export function InvoicePreviewModal({ company, invoice, initialFormat, onClose }
 
   const toggleNoPreview = (checked: boolean) => {
     setNoPreviewAgain(checked);
-    const cur = getVyaparPrefs();
-    saveVyaparPrefs({ ...cur, noPostSavePreview: checked });
+    const cur = getVyaparPrefs(company.id);
+    saveVyaparPrefs({ ...cur, noPostSavePreview: checked }, company.id);
   };
 
   return (
@@ -180,7 +182,7 @@ export function InvoicePreviewModal({ company, invoice, initialFormat, onClose }
           <div className={`mx-auto font-mono text-xs border border-dashed border-slate-300 p-4 space-y-2 ${printFormat === 'thermal58' ? 'w-56' : 'w-80'}`}>
             <div className="text-center border-b border-dashed pb-2">
               <p className="font-bold text-sm">{company.name}</p>
-              {printCfg.showGstinOnSale && localStorage.getItem('vyparcraft_show_gstin') !== 'false' && (
+              {printCfg.showGstinOnSale && showGstinPref && (
                 <p className="text-[10px]">GSTIN: {company.gstin || 'UNREGISTERED'}</p>
               )}
               {printCfg.showPhone && company.phone && <p className="text-[10px]">Ph: {company.phone}</p>}
@@ -189,6 +191,9 @@ export function InvoicePreviewModal({ company, invoice, initialFormat, onClose }
             <div className="text-[10px] border-b border-dashed pb-1 space-y-0.5">
               <p>Party: {meta.billing_name || invoice.party_name}</p>
               {invoice.orig_invoice_no && <p>Orig Ref: {invoice.orig_invoice_no} ({invoice.orig_invoice_date})</p>}
+              {invoice.irn && <p className="break-all">IRN: {invoice.irn.slice(0, 24)}...</p>}
+              {invoice.ack_no && <p>Ack: {invoice.ack_no} {invoice.ack_date ? `(${invoice.ack_date})` : ''}</p>}
+              {invoice.eway_bill_no && <p>EWB: {invoice.eway_bill_no}</p>}
             </div>
             <div className="space-y-1 border-b border-dashed pb-2">
               {invoice.items?.map((l, idx) => (
@@ -205,16 +210,16 @@ export function InvoicePreviewModal({ company, invoice, initialFormat, onClose }
               <div className="flex justify-between"><span>Taxable</span><span>{formatINR(invoice.subtotal)}</span></div>
               <div className="flex justify-between"><span>GST</span><span>{formatINR(invoice.cgst_total + invoice.sgst_total + invoice.igst_total)}</span></div>
               {(meta.tcs_amount || 0) > 0 && (
-                <div className="flex justify-between"><span>TCS</span><span>{formatINR(meta.tcs_amount || 0)}</span></div>
+                <div className="flex justify-between"><span>TCS (note)</span><span>{formatINR(meta.tcs_amount || 0)}</span></div>
               )}
               <div className="flex justify-between font-bold text-sm border-t border-dashed pt-1">
                 <span>TOTAL</span><span>{formatINR(invoice.grand_total + (meta.tcs_amount || 0))}</span>
               </div>
             </div>
-            {printCfg.showUpiQr && (
+            {(printCfg.showUpiQr || invoice.signed_qr || invoice.irn) && (
               <div className="pt-2 flex flex-col items-center">
-                <QrMatrixSvg value={invoice.irn || `upi://pay?am=${invoice.grand_total}&tn=${invoice.invoice_no}`} size={76} />
-                <span className="text-[9px] text-slate-500 mt-1">{invoice.irn ? 'E-Invoice QR' : 'Scan to Pay (UPI)'}</span>
+                <QrMatrixSvg value={invoice.signed_qr || invoice.irn || `upi://pay?am=${invoice.grand_total}&tn=${invoice.invoice_no}`} size={76} />
+                <span className="text-[9px] text-slate-500 mt-1">{invoice.signed_qr || invoice.irn ? 'E-Invoice QR' : 'Scan to Pay (UPI)'}</span>
               </div>
             )}
           </div>
@@ -236,14 +241,18 @@ export function InvoicePreviewModal({ company, invoice, initialFormat, onClose }
                   {printCfg.showPhone && company.phone && <span>Ph: {company.phone}</span>}
                   {printCfg.showEmail && company.email && <span>Email: {company.email}</span>}
                 </div>
-                {printCfg.showGstinOnSale && localStorage.getItem('vyparcraft_show_gstin') !== 'false' && (
+                {printCfg.showGstinOnSale && showGstinPref && regType !== 'unregistered' && (
                   <p className="text-xs text-slate-700 font-medium mt-1">GSTIN: {company.gstin || 'Unregistered'}</p>
                 )}
               </div>
               <div className="text-right">
                 <span className="text-xs uppercase font-bold px-2.5 py-1 text-white rounded" style={{ backgroundColor: printCfg.accentColor }}>
                   {invoice.doc_type === 'sale'
-                    ? 'TAX INVOICE'
+                    ? regType === 'composition'
+                      ? 'BILL OF SUPPLY'
+                      : regType === 'unregistered'
+                        ? 'INVOICE'
+                        : 'TAX INVOICE'
                     : invoice.doc_type === 'credit_note'
                       ? 'CREDIT NOTE (SALE RETURN)'
                       : invoice.doc_type === 'debit_note'
@@ -262,7 +271,7 @@ export function InvoicePreviewModal({ company, invoice, initialFormat, onClose }
                   </p>
                 )}
                 {meta.reverse_charge && (
-                  <p className="text-[10px] font-bold text-amber-700 uppercase mt-0.5">Tax Payable on Reverse Charge: YES</p>
+                  <p className="text-[10px] font-bold text-amber-700 uppercase mt-0.5">Tax Payable on Reverse Charge: YES (note only)</p>
                 )}
               </div>
             </div>
@@ -275,7 +284,14 @@ export function InvoicePreviewModal({ company, invoice, initialFormat, onClose }
                   <p className="text-xs text-slate-500">Account: {invoice.party_name}</p>
                 )}
                 <p className="text-xs text-slate-600">GSTIN: {invoice.party_gstin || 'Unregistered'}</p>
-                {invoice.irn && <p className="text-xs text-emerald-700 mt-1 break-all">IRN: {invoice.irn}</p>}
+                {invoice.irn && (
+                  <div className="mt-1.5 text-[11px] text-emerald-800 space-y-0.5">
+                    <p className="break-all"><strong>IRN:</strong> {invoice.irn}</p>
+                    {(invoice.ack_no || invoice.ack_date) && (
+                      <p><strong>Ack:</strong> {invoice.ack_no || '—'} {invoice.ack_date ? `• ${invoice.ack_date}` : ''}</p>
+                    )}
+                  </div>
+                )}
               </div>
               <div className="text-xs space-y-0.5 text-slate-600">
                 {meta.shipping_address && (
@@ -285,10 +301,21 @@ export function InvoicePreviewModal({ company, invoice, initialFormat, onClose }
                   </div>
                 )}
                 {meta.po_no && <p>Customer PO No.: <strong className="text-slate-800">{meta.po_no}</strong> {meta.po_date ? `(${meta.po_date})` : ''}</p>}
-                {invoice.eway_bill_no && <p>E-Way Bill: <strong className="text-slate-800">{invoice.eway_bill_no}</strong></p>}
+                {invoice.eway_bill_no && (
+                  <p>
+                    E-Way Bill: <strong className="text-slate-800">{invoice.eway_bill_no}</strong>
+                    {invoice.eway_valid_until ? ` (Valid till: ${invoice.eway_valid_until.replace('T', ' ')})` : ''}
+                  </p>
+                )}
                 {meta.extra_party_fields?.filter((f) => f.showInPrint && f.value).map((f, i) => (
                   <p key={i}>{f.label}: <strong className="text-slate-800">{f.value}</strong></p>
                 ))}
+                {(invoice.signed_qr || invoice.irn) && (
+                  <div className="pt-2 flex flex-col items-start">
+                    <QrMatrixSvg value={invoice.signed_qr || invoice.irn || ''} size={76} />
+                    <span className="text-[9px] text-slate-500 mt-0.5">Signed E-Invoice QR</span>
+                  </div>
+                )}
               </div>
             </div>
 

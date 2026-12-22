@@ -83,10 +83,12 @@ export const api = {
   }) => request<Invoice>('/api/invoices', { method: 'POST', body: JSON.stringify(data) }),
   updateInvoiceStatus: (id: number, status: string) =>
     request<Invoice>(`/api/invoices/${id}/status`, { method: 'PATCH', body: JSON.stringify({ status }) }),
-  generateIrn: (id: number) =>
-    request<{ irn: string; ack_no: string }>(`/api/invoices/${id}/einvoice`, { method: 'POST' }),
-  generateEwayBill: (id: number) =>
-    request<{ eway_bill_no: string }>(`/api/invoices/${id}/ewaybill`, { method: 'POST' }),
+  getEInvoiceJson: (id: number) =>
+    request<{ filename: string; einvoice_json: Record<string, unknown> }>(`/api/invoices/${id}/einvoice-json`),
+  saveManualIrn: (id: number, data: { irn: string; ack_no: string; ack_date?: string; signed_qr?: string }) =>
+    request<Invoice>(`/api/invoices/${id}/einvoice-manual`, { method: 'POST', body: JSON.stringify(data) }),
+  saveManualEwayBill: (id: number, data: { eway_bill_no: string; eway_valid_until?: string }) =>
+    request<Invoice>(`/api/invoices/${id}/ewaybill-manual`, { method: 'POST', body: JSON.stringify(data) }),
   cancelInvoice: (id: number) =>
     request<{ ok: boolean }>(`/api/invoices/${id}/cancel`, { method: 'POST' }),
 

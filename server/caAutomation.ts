@@ -1,4 +1,4 @@
-import { isValidGstin, round2 } from './gstEngine.ts';
+import { getCompanyRegistrationType, getEwayThreshold, isEinvoiceEnabled, isEwayEnabled, isValidGstin, round2 } from './gstEngine.ts';
 import type { BankStatementEntry, Company, GstScrutinyCheck, Invoice, InvoiceItem, Party } from '../src/types.ts';
 
 function splitCsvLine(line: string): string[] {
@@ -201,14 +201,20 @@ export function runGstScrutiny(
 ): { score: number; checks: GstScrutinyCheck[] } {
   const checks: GstScrutinyCheck[] = [];
   const active = invoices.filter((i) => i.status !== 'cancelled' && i.status !== 'draft');
+  const regType = getCompanyRegistrationType(company);
+  const ewayEnabled = isEwayEnabled(company);
+  const ewayThreshold = getEwayThreshold(company);
+  const einvoiceOn = isEinvoiceEnabled(company);
 
-  // 1. Company GSTIN check
-  if (company.tax_regime === 'regular') {
+  // 1. Company GSTIN check (not required for unregistered businesses)
+  if (regType === 'regular' || regType === 'sez') {
     if (!company.gstin || !isValidGstin(company.gstin)) {
-      checks.push({ code: 'COMP_GSTIN', title: 'Company GSTIN Format', severity: 'fail', detail: 'Active company GSTIN is missing or invalid for Regular scheme.' });
+      checks.push({ code: 'COMP_GSTIN', title: 'Company GSTIN Format', severity: 'fail', detail: 'Active company GSTIN is missing or invalid for Regular/SEZ scheme.' });
     } else {
       checks.push({ code: 'COMP_GSTIN', title: 'Company GSTIN Format', severity: 'pass', detail: `Valid GSTIN ${company.gstin}` });
     }
+  } else if (regType === 'unregistered') {
+    checks.push({ code: 'COMP_GSTIN', title: 'Unregistered Business Status', severity: 'pass', detail: 'GSTIN and GST returns are not required for Unregistered businesses.' });
   }
 
   // 2. Registered party GSTIN check
@@ -252,40 +258,64 @@ export function runGstScrutiny(
     checks.push({ code: 'HSN_LEN', title: 'HSN / SAC Compliance', severity: 'pass', detail: 'All invoice line items include 4+ digit HSN/SAC codes.' });
   }
 
-  // 5. E-Way Bill check (>= ₹50,000)
-  let missingEwb = 0;
-  for (const inv of active) {
-    if (inv.doc_type === 'sale' && inv.grand_total >= 50000 && !inv.eway_bill_no) {
-      missingEwb++;
-      checks.push({ code: 'EWB_REQ', title: 'E-Way Bill Missing (>= ₹50,000)', severity: 'warn', detail: `${inv.invoice_no} total is ₹${inv.grand_total} without an E-Way Bill.`, ref: inv.invoice_no });
+  // 5. E-Way Bill check (only when eway_enabled is ON, using company.eway_threshold)
+  if (ewayEnabled) {
+    let missingEwb = 0;
+    for (const inv of active) {
+      if (inv.doc_type === 'sale' && inv.grand_total >= ewayThreshold && !inv.eway_bill_no) {
+        missingEwb++;
+        checks.push({
+          code: 'EWB_REQ',
+          title: `E-Way Bill Missing (>= ₹${ewayThreshold.toLocaleString('en-IN')})`,
+          severity: 'warn',
+          detail: `${inv.invoice_no} total is ₹${inv.grand_total} without an E-Way Bill.`,
+          ref: inv.invoice_no,
+        });
+      }
+    }
+    if (missingEwb === 0) {
+      checks.push({
+        code: 'EWB_REQ',
+        title: 'E-Way Bill Threshold Check',
+        severity: 'pass',
+        detail: `No high-value sales (>= ₹${ewayThreshold.toLocaleString('en-IN')}) are missing E-Way Bills.`,
+      });
     }
   }
-  if (missingEwb === 0) {
-    checks.push({ code: 'EWB_REQ', title: 'E-Way Bill Threshold Check', severity: 'pass', detail: 'No high-value sales (>= ₹50,000) are missing E-Way Bills.' });
-  }
 
-  // 6. B2B E-Invoice IRN advisory
-  let missingIrn = 0;
-  for (const inv of active) {
-    if (inv.doc_type === 'sale' && inv.party?.gstin && isValidGstin(inv.party.gstin) && !inv.irn) {
-      missingIrn++;
+  // 6. B2B E-Invoice IRN advisory — ONLY when einvoice_enabled is ON and regime allows e-invoicing
+  if (einvoiceOn && regType !== 'composition' && regType !== 'unregistered') {
+    let missingIrn = 0;
+    for (const inv of active) {
+      if (
+        (inv.doc_type === 'sale' || inv.doc_type === 'credit_note' || inv.doc_type === 'debit_note') &&
+        inv.party?.gstin &&
+        isValidGstin(inv.party.gstin) &&
+        !inv.irn
+      ) {
+        missingIrn++;
+      }
     }
+    checks.push({
+      code: 'B2B_IRN',
+      title: 'B2B E-Invoice IRN Coverage',
+      severity: missingIrn > 0 ? 'warn' : 'pass',
+      detail: missingIrn > 0
+        ? `${missingIrn} B2B document(s) do not have an IRN saved yet (export JSON to IRP portal and enter IRN manually).`
+        : 'All B2B outward documents have an IRN saved.',
+    });
   }
-  checks.push({
-    code: 'B2B_IRN',
-    title: 'B2B E-Invoice IRN Coverage',
-    severity: missingIrn > 0 ? 'warn' : 'pass',
-    detail: missingIrn > 0 ? `${missingIrn} B2B sale invoice(s) do not have an IRN generated yet (mandatory if turnover > ₹5 Cr).` : 'All B2B sales have IRN generated.',
-  });
 
-  // 7. Ineligible ITC warning on Purchases
-  const ineligibleItc = active.filter((i) => i.doc_type === 'purchase' && !(i.party?.gstin && isValidGstin(i.party.gstin)) && (i.cgst_total + i.sgst_total + i.igst_total > 0));
-  checks.push({
-    code: 'ITC_ELIG',
-    title: 'Purchase ITC Eligibility (Rule 36)',
-    severity: ineligibleItc.length > 0 ? 'warn' : 'pass',
-    detail: ineligibleItc.length > 0 ? `${ineligibleItc.length} purchase bill(s) charge GST from unregistered/invalid-GSTIN suppliers (ITC blocked).` : 'All GST-charged purchase bills have valid supplier GSTINs.',
-  });
+  // 7. Ineligible ITC warning on Purchases (not applicable for composition / unregistered)
+  if (regType === 'regular' || regType === 'sez') {
+    const ineligibleItc = active.filter((i) => i.doc_type === 'purchase' && !(i.party?.gstin && isValidGstin(i.party.gstin)) && (i.cgst_total + i.sgst_total + i.igst_total > 0));
+    checks.push({
+      code: 'ITC_ELIG',
+      title: 'Purchase ITC Eligibility (Rule 36)',
+      severity: ineligibleItc.length > 0 ? 'warn' : 'pass',
+      detail: ineligibleItc.length > 0 ? `${ineligibleItc.length} purchase bill(s) charge GST from unregistered/invalid-GSTIN suppliers (ITC blocked).` : 'All GST-charged purchase bills have valid supplier GSTINs.',
+    });
+  }
 
   const fails = checks.filter((c) => c.severity === 'fail').length;
   const warns = checks.filter((c) => c.severity === 'warn').length;
@@ -301,15 +331,28 @@ export function answerTaxQuestion(
   receivableTotal: number,
 ): string {
   const q = question.toLowerCase();
+  const ewayThreshold = getEwayThreshold(company);
+  const ewayOn = isEwayEnabled(company);
+  const einvoiceOn = isEinvoiceEnabled(company);
 
   if (q.includes('payable') || q.includes('3b') || q.includes('liability')) {
     return `For **${company.name}** (${company.gstin || 'Unregistered'}), net GSTR-3B GST payable in cash for the active period is **₹${netGstPayable.toFixed(2)}** (after eligible ITC offset). Due date for monthly GSTR-3B is the **20th** of the following month.`;
   }
   if (q.includes('eway') || q.includes('e-way')) {
+    if (!ewayOn) {
+      return `E-Way Bill reminders are currently **disabled** in Compliance settings for **${company.name}**.`;
+    }
     const ewbWarns = scrutiny.checks.filter((c) => c.code === 'EWB_REQ' && c.severity !== 'pass');
     return ewbWarns.length
-      ? `Found **${ewbWarns.length}** invoice(s) >= ₹50,000 missing an E-Way Bill:\n${ewbWarns.map((w) => `- ${w.detail}`).join('\n')}`
-      : 'All active invoices >= ₹50,000 already have an E-Way Bill generated (or none cross the ₹50,000 threshold).';
+      ? `Found **${ewbWarns.length}** invoice(s) >= ₹${ewayThreshold.toLocaleString('en-IN')} missing an E-Way Bill:\n${ewbWarns.map((w) => `- ${w.detail}`).join('\n')}`
+      : `All active invoices >= ₹${ewayThreshold.toLocaleString('en-IN')} already have an E-Way Bill saved (or none cross the threshold).`;
+  }
+  if (q.includes('einvoice') || q.includes('e-invoice') || q.includes('irn')) {
+    if (!einvoiceOn) {
+      return `E-Invoicing is **disabled** for **${company.name}** in Compliance settings. No IRN warnings apply.`;
+    }
+    const irnCheck = scrutiny.checks.find((c) => c.code === 'B2B_IRN');
+    return irnCheck ? irnCheck.detail : `E-Invoicing is enabled for **${company.name}**, and no pending B2B IRNs were flagged.`;
   }
   if (q.includes('scrutiny') || q.includes('error') || q.includes('health') || q.includes('audit') || q.includes('itc')) {
     const issues = scrutiny.checks.filter((c) => c.severity !== 'pass');

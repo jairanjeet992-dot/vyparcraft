@@ -92,7 +92,7 @@ describe('VyparCraft Full Feature E2E Suite', () => {
     });
     assert.equal(badInv.status, 400);
 
-    // 2. Inter-state Sale Invoice >= 50k -> IRN + E-Way Bill
+    // 2. Inter-state Sale Invoice >= 50k -> fake IRN/EWB endpoints removed, einvoice_enabled OFF blocks export
     const inv = await apiJson<{ id: number; igst_total: number; grand_total: number }>('/invoices', 'POST', {
       company_id: cid,
       invoice_no: 'E2E-INV-001',
@@ -106,12 +106,50 @@ describe('VyparCraft Full Feature E2E Suite', () => {
     });
     assert.equal(inv.status, 201);
     assert.equal(inv.data.igst_total, 9720);
-    const irn = await apiJson<{ irn: string }>(`/invoices/${inv.data.id}/einvoice`, 'POST');
-    assert.equal(irn.status, 200);
-    assert.ok(irn.data.irn.length > 10);
-    const ewb = await apiJson<{ eway_bill_no: string }>(`/invoices/${inv.data.id}/ewaybill`, 'POST');
+    // Fake deterministic endpoints must be gone
+    const fakeIrn = await fetch(`${baseUrl}/invoices/${inv.data.id}/einvoice`, { method: 'POST' });
+    assert.equal(fakeIrn.status, 404);
+    const fakeEwb = await fetch(`${baseUrl}/invoices/${inv.data.id}/ewaybill`, { method: 'POST' });
+    assert.equal(fakeEwb.status, 404);
+    // E-Invoice OFF blocks JSON export
+    const blockedJson = await apiJson<{ error: string }>(`/invoices/${inv.data.id}/einvoice-json`);
+    assert.equal(blockedJson.status, 403);
+    // Enable E-Invoice on company -> JSON export succeeds with official IRP schema
+    const updComp = await apiJson<{ einvoice_enabled: number }>(`/companies/${cid}`, 'PUT', { einvoice_enabled: true, einvoice_mode: 'json_export' });
+    assert.equal(updComp.status, 200);
+    assert.equal(updComp.data.einvoice_enabled, 1);
+    const expJson = await apiJson<{ filename: string; einvoice_json: Record<string, unknown> }>(`/invoices/${inv.data.id}/einvoice-json`);
+    assert.equal(expJson.status, 200);
+    assert.ok(expJson.data.einvoice_json.TranDtls);
+    assert.ok(expJson.data.einvoice_json.DocDtls);
+    assert.ok(expJson.data.einvoice_json.SellerDtls);
+    assert.ok(expJson.data.einvoice_json.BuyerDtls);
+    assert.ok(Array.isArray(expJson.data.einvoice_json.ItemList));
+    assert.ok(expJson.data.einvoice_json.ValDtls);
+    // Manual IRN saves & locks invoice
+    const manualIrn = await apiJson<{ irn: string; ack_no: string }>(`/invoices/${inv.data.id}/einvoice-manual`, 'POST', {
+      irn: 'a'.repeat(64),
+      ack_no: '112410099123456',
+      ack_date: '2026-12-14',
+      signed_qr: 'SIGNED-QR-JWT-SAMPLE',
+    });
+    assert.equal(manualIrn.status, 200);
+    assert.equal(manualIrn.data.ack_no, '112410099123456');
+    const lockCheck = await apiJson<{ error: string }>(`/invoices/${inv.data.id}/status`, 'PATCH', { status: 'cancelled' });
+    assert.equal(lockCheck.status, 409);
+    const overwriteCheck = await apiJson<{ error: string }>(`/invoices/${inv.data.id}/einvoice-manual`, 'POST', {
+      irn: 'b'.repeat(64),
+      ack_no: '999999',
+    });
+    assert.equal(overwriteCheck.status, 409);
+    // Manual E-Way Bill entry
+    const ewb = await apiJson<{ eway_bill_no: string; eway_valid_until: string }>(`/invoices/${inv.data.id}/ewaybill-manual`, 'POST', {
+      eway_bill_no: '181234567890',
+      eway_valid_until: '2026-12-16T23:59',
+    });
     assert.equal(ewb.status, 200);
-    assert.ok(ewb.data.eway_bill_no.startsWith('EWB'));
+    assert.equal(ewb.data.eway_bill_no, '181234567890');
+    assert.equal(ewb.data.eway_valid_until, '2026-12-16T23:59');
 
     // 3. Estimate -> Convert
     const est = await apiJson<{ id: number }>('/estimates', 'POST', {
@@ -419,5 +457,102 @@ describe('VyparCraft Full Feature E2E Suite', () => {
     // 3 valid sends -> exactly 2 delays (between G1->G3 and G3->G4), none for invalid G2
     assert.equal(delays.length, 2);
     for (const ms of delays) assert.ok(ms >= 3000 && ms <= 10000);
+  });
+
+  it('enforces per-company compliance settings, negative stock check, and audit logging toggle on backend', async () => {
+    // GSP mode rejected
+    const gspRes = await apiJson<{ error: string }>('/companies', 'POST', {
+      name: 'GSP Test Co',
+      state_code: '29',
+      einvoice_mode: 'gsp',
+    });
+    assert.equal(gspRes.status, 400);
+    assert.match(gspRes.data.error, /coming soon/i);
+
+    // Composition company forces einvoice_enabled off & blocks JSON export
+    const compCo = await apiJson<{ id: number; einvoice_enabled: number; tax_regime: string }>('/companies', 'POST', {
+      name: 'Comp Bakery',
+      gstin: '29AABCB1111F1Z5',
+      state_code: '29',
+      registration_type: 'composition',
+      composition_rate: 5,
+      einvoice_enabled: true,
+    });
+    assert.equal(compCo.status, 201);
+    assert.equal(compCo.data.einvoice_enabled, 0);
+    assert.equal(compCo.data.tax_regime, 'composition');
+
+    const compParty = await apiJson<{ id: number }>('/parties', 'POST', {
+      company_id: compCo.data.id,
+      name: 'Comp Buyer',
+      type: 'customer',
+      gstin: '29AABCC2222F1Z5',
+      gst_treatment: 'registered',
+      state_code: '29',
+    });
+    const compItem = await apiJson<{ id: number }>('/items', 'POST', {
+      company_id: compCo.data.id,
+      name: 'Cake Box',
+      hsn_sac: '1905',
+      sale_price: 500,
+      purchase_price: 300,
+      gst_rate: 18,
+      stock_qty: 2,
+    });
+    // Backend negative stock blocks overselling (qty 5 > stock 2)
+    const oversell = await apiJson<{ error: string }>('/invoices', 'POST', {
+      company_id: compCo.data.id,
+      invoice_no: 'OVER-1',
+      doc_type: 'sale',
+      invoice_date: '2026-12-15',
+      party_id: compParty.data.id,
+      place_of_supply: '29',
+      status: 'posted',
+      items: [{ item_id: compItem.data.id, item_name: 'Cake Box', hsn_sac: '1905', qty: 5, rate: 500, discount_pct: 0, gst_rate: 18, cess_rate: 0 }],
+    });
+    assert.equal(oversell.status, 400);
+    assert.match(oversell.data.error, /Insufficient stock/i);
+
+    const compInv = await apiJson<{ id: number; cgst_total: number; igst_total: number }>('/invoices', 'POST', {
+      company_id: compCo.data.id,
+      invoice_no: 'COMP-1',
+      doc_type: 'sale',
+      invoice_date: '2026-12-15',
+      party_id: compParty.data.id,
+      place_of_supply: '29',
+      status: 'posted',
+      items: [{ item_id: compItem.data.id, item_name: 'Cake Box', hsn_sac: '1905', qty: 1, rate: 500, discount_pct: 0, gst_rate: 18, cess_rate: 0 }],
+    });
+    assert.equal(compInv.status, 201);
+    assert.equal(compInv.data.cgst_total, 0);
+    const compEinv = await apiJson<{ error: string }>(`/invoices/${compInv.data.id}/einvoice-json`);
+    assert.ok(compEinv.status === 400 || compEinv.status === 403);
+
+    // Composition report uses configured 5% rate
+    const compRet = await apiJson<{ composition?: { rate: number; tax_payable: number } }>(`/gst-returns?companyId=${compCo.data.id}&period=2026-12`);
+    assert.equal(compRet.data.composition?.rate, 5);
+    assert.equal(compRet.data.composition?.tax_payable, 25);
+
+    // Unregistered company requires no GSTIN & charges 0% GST
+    const unregCo = await apiJson<{ id: number; gstin: string }>('/companies', 'POST', {
+      name: 'Local Kirana',
+      state_code: '29',
+      registration_type: 'unregistered',
+      gstin: 'SHOULD-BE-CLEARED',
+    });
+    assert.equal(unregCo.status, 201);
+    assert.equal(unregCo.data.gstin, '');
+
+    // Disabling audit_logging_enabled stops new audit log entries
+    await apiJson(`/companies/${unregCo.data.id}`, 'PUT', { audit_logging_enabled: false });
+    const beforeTrails = await apiJson<Array<{ id: number }>>(`/audit-trails?companyId=${unregCo.data.id}`);
+    await apiJson('/parties', 'POST', {
+      company_id: unregCo.data.id,
+      name: 'No Audit Customer',
+      type: 'customer',
+      state_code: '29',
+    });
+    const afterTrails = await apiJson<Array<{ id: number }>>(`/audit-trails?companyId=${unregCo.data.id}`);
+    assert.equal(afterTrails.data.length, beforeTrails.data.length);
   });
 });

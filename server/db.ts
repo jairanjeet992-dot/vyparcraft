@@ -381,22 +381,42 @@ db.exec(`
 `);
 
 const compCols = db.prepare('PRAGMA table_info(companies)').all() as Array<{ name: string }>;
-if (!compCols.some((c) => c.name === 'books_locked_until')) {
-  db.exec("ALTER TABLE companies ADD COLUMN books_locked_until TEXT NOT NULL DEFAULT ''");
-}
+const ensureCompCol = (col: string, def: string) => {
+  if (!compCols.some((c) => c.name === col)) {
+    db.exec(`ALTER TABLE companies ADD COLUMN ${col} ${def}`);
+  }
+};
+ensureCompCol('books_locked_until', "TEXT NOT NULL DEFAULT ''");
+ensureCompCol('registration_type', "TEXT NOT NULL DEFAULT 'regular'");
+ensureCompCol('annual_turnover', 'REAL NOT NULL DEFAULT 0');
+ensureCompCol('einvoice_enabled', 'INTEGER NOT NULL DEFAULT 0');
+ensureCompCol('einvoice_mode', "TEXT NOT NULL DEFAULT 'json_export'");
+ensureCompCol('eway_enabled', 'INTEGER NOT NULL DEFAULT 1');
+ensureCompCol('eway_threshold', 'REAL NOT NULL DEFAULT 50000');
+ensureCompCol('composition_rate', 'REAL NOT NULL DEFAULT 1');
+ensureCompCol('tds_enabled', 'INTEGER NOT NULL DEFAULT 0');
+ensureCompCol('tcs_enabled', 'INTEGER NOT NULL DEFAULT 0');
+ensureCompCol('reverse_charge_enabled', 'INTEGER NOT NULL DEFAULT 0');
+ensureCompCol('cess_enabled', 'INTEGER NOT NULL DEFAULT 0');
+ensureCompCol('stop_negative_stock', 'INTEGER NOT NULL DEFAULT 1');
+ensureCompCol('audit_logging_enabled', 'INTEGER NOT NULL DEFAULT 1');
+
+// Keep registration_type synced with legacy tax_regime for existing rows
+db.exec("UPDATE companies SET registration_type = 'composition' WHERE tax_regime = 'composition' AND registration_type = 'regular'");
+
 const invCols = db.prepare('PRAGMA table_info(invoices)').all() as Array<{ name: string }>;
-if (!invCols.some((c) => c.name === 'additional_charges')) {
-  db.exec('ALTER TABLE invoices ADD COLUMN additional_charges REAL NOT NULL DEFAULT 0');
-}
-if (!invCols.some((c) => c.name === 'orig_invoice_no')) {
-  db.exec("ALTER TABLE invoices ADD COLUMN orig_invoice_no TEXT NOT NULL DEFAULT ''");
-}
-if (!invCols.some((c) => c.name === 'orig_invoice_date')) {
-  db.exec("ALTER TABLE invoices ADD COLUMN orig_invoice_date TEXT NOT NULL DEFAULT ''");
-}
-if (!invCols.some((c) => c.name === 'meta_json')) {
-  db.exec("ALTER TABLE invoices ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}'");
-}
+const ensureInvCol = (col: string, def: string) => {
+  if (!invCols.some((c) => c.name === col)) {
+    db.exec(`ALTER TABLE invoices ADD COLUMN ${col} ${def}`);
+  }
+};
+ensureInvCol('additional_charges', 'REAL NOT NULL DEFAULT 0');
+ensureInvCol('orig_invoice_no', "TEXT NOT NULL DEFAULT ''");
+ensureInvCol('orig_invoice_date', "TEXT NOT NULL DEFAULT ''");
+ensureInvCol('meta_json', "TEXT NOT NULL DEFAULT '{}'");
+ensureInvCol('ack_date', 'TEXT DEFAULT NULL');
+ensureInvCol('signed_qr', 'TEXT DEFAULT NULL');
+ensureInvCol('eway_valid_until', 'TEXT DEFAULT NULL');
 
 export function logAudit(
   companyId: number,
@@ -405,6 +425,10 @@ export function logAudit(
   entityId: number | null,
   summary: string,
 ) {
+  const comp = db.prepare('SELECT audit_logging_enabled FROM companies WHERE id = ?').get(companyId) as
+    | { audit_logging_enabled?: number }
+    | undefined;
+  if (comp && comp.audit_logging_enabled === 0) return;
   db.prepare(
     'INSERT INTO audit_trails (company_id, action, entity_type, entity_id, summary) VALUES (?, ?, ?, ?, ?)',
   ).run(companyId, action, entityType, entityId, summary);

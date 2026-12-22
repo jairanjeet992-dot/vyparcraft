@@ -176,9 +176,63 @@ export const DEFAULT_VYAPAR_PREFS: VyaparPrefs = {
 
 const VYAPAR_PREFS_KEY = 'vyparcraft_prefs_v1';
 
-export function getVyaparPrefs(): VyaparPrefs {
+export function getVyaparPrefsKey(companyId?: number | null): string {
+  return companyId ? `${VYAPAR_PREFS_KEY}_${companyId}` : VYAPAR_PREFS_KEY;
+}
+
+export function getCompanyPrefKey(baseKey: string, companyId?: number | null): string {
+  return companyId ? `${baseKey}_${companyId}` : baseKey;
+}
+
+export function getCompanyBoolPref(baseKey: string, fallback: boolean, companyId?: number | null): boolean {
   try {
-    const raw = localStorage.getItem(VYAPAR_PREFS_KEY);
+    const scoped = localStorage.getItem(getCompanyPrefKey(baseKey, companyId));
+    if (scoped !== null) return scoped === 'true';
+    if (companyId) {
+      const legacy = localStorage.getItem(baseKey);
+      if (legacy !== null) return legacy === 'true';
+    }
+    return fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export function setCompanyBoolPref(baseKey: string, value: boolean, companyId?: number | null): void {
+  try {
+    localStorage.setItem(getCompanyPrefKey(baseKey, companyId), String(value));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function getCompanyNumPref(baseKey: string, fallback: number, companyId?: number | null): number {
+  try {
+    const scoped = localStorage.getItem(getCompanyPrefKey(baseKey, companyId));
+    if (scoped !== null && Number.isFinite(Number(scoped))) return Number(scoped);
+    if (companyId) {
+      const legacy = localStorage.getItem(baseKey);
+      if (legacy !== null && Number.isFinite(Number(legacy))) return Number(legacy);
+    }
+    return fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export function setCompanyNumPref(baseKey: string, value: number, companyId?: number | null): void {
+  try {
+    localStorage.setItem(getCompanyPrefKey(baseKey, companyId), String(value));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function getVyaparPrefs(companyId?: number | null): VyaparPrefs {
+  try {
+    const raw =
+      localStorage.getItem(getVyaparPrefsKey(companyId)) ??
+      (companyId ? localStorage.getItem(VYAPAR_PREFS_KEY) : null);
     if (!raw) return DEFAULT_VYAPAR_PREFS;
     const parsed = JSON.parse(raw) as Partial<VyaparPrefs>;
     return {
@@ -194,9 +248,9 @@ export function getVyaparPrefs(): VyaparPrefs {
   }
 }
 
-export function saveVyaparPrefs(prefs: VyaparPrefs): void {
+export function saveVyaparPrefs(prefs: VyaparPrefs, companyId?: number | null): void {
   try {
-    localStorage.setItem(VYAPAR_PREFS_KEY, JSON.stringify(prefs));
+    localStorage.setItem(getVyaparPrefsKey(companyId), JSON.stringify(prefs));
   } catch {
     // ignore storage errors
   }

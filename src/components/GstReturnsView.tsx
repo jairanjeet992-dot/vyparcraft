@@ -21,7 +21,7 @@ export function GstReturnsView({ period, onChangePeriod, summary, initialSubTab 
   const [gstr1SectionFilter, setGstr1SectionFilter] = useState<string>('ALL');
   const [showErrorsDetail, setShowErrorsDetail] = useState(false);
   const [compRate, setCompRate] = useState<number>(1);
-  const prefs = getVyaparPrefs();
+  const prefs = getVyaparPrefs(summary?.company.id);
 
   const exportJson = () => {
     if (!summary) return;
@@ -501,22 +501,31 @@ export function GstReturnsView({ period, onChangePeriod, summary, initialSubTab 
       )}
 
       {summary && subTab === 'gstr4' && (() => {
-        const outwardTurnover = (summary.gstr1.b2b_taxable || 0) + (summary.gstr1.b2c_taxable || 0);
-        const compTax = (outwardTurnover * compRate) / 100;
+        const regType = summary.registration_type || summary.company.registration_type || summary.company.tax_regime;
+        const effectiveRate = compRate || summary.company.composition_rate || 1;
+        const outwardTurnover = summary.composition?.taxable_turnover ?? ((summary.gstr1.b2b_taxable || 0) + (summary.gstr1.b2c_taxable || 0));
+        const compTax = (outwardTurnover * effectiveRate) / 100;
         return (
           <div className="space-y-4">
+            {regType === 'unregistered' && (
+              <div className="bg-amber-50 border border-amber-200 text-amber-800 rounded-xl px-4 py-3 text-xs font-medium">
+                This company is marked as <strong>Unregistered</strong> — GST returns and composition tax do not apply.
+              </div>
+            )}
             <div className="bg-white rounded-xl border border-slate-200 p-5 flex flex-wrap items-center justify-between gap-4">
               <div>
                 <h3 className="font-bold text-slate-900">GSTR-4 / CMP-08 Composition Return</h3>
-                <p className="text-xs text-slate-500">Annual &amp; quarterly composition dealer tax computation on aggregate turnover</p>
+                <p className="text-xs text-slate-500">
+                  Company default rate: <strong>{summary.company.composition_rate ?? 1}%</strong> (editable in Settings → Compliance)
+                </p>
               </div>
               <div className="flex items-center gap-2 text-xs">
-                <span className="text-slate-600 font-medium">Composition Rate:</span>
-                {[1, 2, 5, 6].map((r) => (
+                <span className="text-slate-600 font-medium">Preview Rate:</span>
+                {[1, 5, 6].map((r) => (
                   <button
                     key={r}
                     onClick={() => setCompRate(r)}
-                    className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${compRate === r ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600'}`}
+                    className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${effectiveRate === r ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600'}`}
                   >
                     {r}%
                   </button>
@@ -530,9 +539,9 @@ export function GstReturnsView({ period, onChangePeriod, summary, initialSubTab 
                 <p className="text-xs text-slate-500 mt-1">B2B + B2C taxable supplies</p>
               </div>
               <div className="bg-white rounded-xl border border-slate-200 p-5">
-                <p className="text-xs uppercase text-slate-500 font-medium">Composition Tax ({compRate}%)</p>
+                <p className="text-xs uppercase text-slate-500 font-medium">Composition Tax ({effectiveRate}%)</p>
                 <p className="text-xl font-bold text-rose-700 mt-1">{formatINR(compTax)}</p>
-                <p className="text-xs text-slate-500 mt-1">CGST {(compRate / 2).toFixed(1)}% + SGST {(compRate / 2).toFixed(1)}%</p>
+                <p className="text-xs text-slate-500 mt-1">CGST {(effectiveRate / 2).toFixed(1)}% + SGST {(effectiveRate / 2).toFixed(1)}%</p>
               </div>
               <div className="bg-white rounded-xl border border-slate-200 p-5">
                 <p className="text-xs uppercase text-slate-500 font-medium">Table 4A/B — Inward Supplies</p>

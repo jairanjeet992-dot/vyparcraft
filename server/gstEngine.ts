@@ -1,5 +1,4 @@
-import crypto from 'node:crypto';
-import type { Company, Gstr1TransactionRow, GstrValidationIssue, Invoice, InvoiceItem, InvoiceItemInput, Party } from '../src/types.ts';
+import type { Company, Gstr1TransactionRow, GstrValidationIssue, Invoice, InvoiceItem, InvoiceItemInput, Party, RegistrationType } from '../src/types.ts';
 
 export const INDIAN_STATES: Array<{ code: string; name: string }> = [
   { code: '01', name: 'Jammu & Kashmir' },
@@ -84,13 +83,17 @@ export interface ComputedInvoiceTotals {
 export function computeInvoiceTax(
   companyStateCode: string,
   placeOfSupplyCode: string,
-  taxRegime: 'regular' | 'composition',
+  taxRegime: RegistrationType,
   docType: 'sale' | 'purchase' | 'credit_note' | 'debit_note',
   items: InvoiceItemInput[],
+  options?: { cessEnabled?: boolean },
 ): ComputedInvoiceTotals {
   const isInterstate = companyStateCode !== placeOfSupplyCode;
   const isUtgst = isUtgstSupply(companyStateCode, placeOfSupplyCode);
-  const chargeZeroGst = taxRegime === 'composition' && (docType === 'sale' || docType === 'credit_note');
+  const chargeZeroGst =
+    (taxRegime === 'composition' || taxRegime === 'unregistered') &&
+    (docType === 'sale' || docType === 'credit_note');
+  const cessEnabled = options?.cessEnabled !== false;
 
   let subtotal = 0;
   let cgstTotal = 0;
@@ -103,7 +106,7 @@ export function computeInvoiceTax(
     const discountAmt = gross * ((item.discount_pct || 0) / 100);
     const taxable = round2(gross - discountAmt);
     const effectiveRate = chargeZeroGst ? 0 : item.gst_rate;
-    const effectiveCess = chargeZeroGst ? 0 : (item.cess_rate || 0);
+    const effectiveCess = chargeZeroGst || !cessEnabled ? 0 : (item.cess_rate || 0);
 
     const totalGst = round2(taxable * (effectiveRate / 100));
     const cgst = isInterstate ? 0 : round2(totalGst / 2);
@@ -154,17 +157,220 @@ export function computeInvoiceTax(
   };
 }
 
-export function generateDeterministicIrn(gstin: string, invoiceNo: string, fy: string): { irn: string; ackNo: string } {
-  const irn = crypto
-    .createHash('sha256')
-    .update(`${gstin}|${invoiceNo}|${fy}`)
-    .digest('hex');
-  const ackNo = String(BigInt('0x' + irn.slice(0, 12)) % 900000000000n + 100000000000n);
-  return { irn, ackNo };
+export function getCompanyRegistrationType(company: Pick<Company, 'tax_regime' | 'registration_type'>): RegistrationType {
+  const reg = company.registration_type;
+  if (reg === 'regular' || reg === 'composition' || reg === 'unregistered' || reg === 'sez') {
+    return reg;
+  }
+  return company.tax_regime === 'composition' ? 'composition' : 'regular';
 }
 
-export function generateEwayBillNo(invoiceId: number): string {
-  return `EWB${String(181000000000 + invoiceId * 7919)}`;
+export function isEinvoiceEnabled(company: Pick<Company, 'einvoice_enabled'>): boolean {
+  return Boolean(company.einvoice_enabled);
+}
+
+export function isEwayEnabled(company: Pick<Company, 'eway_enabled'>): boolean {
+  return company.eway_enabled !== 0 && company.eway_enabled !== false;
+}
+
+export function getEwayThreshold(company: Pick<Company, 'eway_threshold'>): number {
+  const t = Number(company.eway_threshold);
+  return Number.isFinite(t) && t > 0 ? t : 50000;
+}
+
+export function canGenerateEInvoice(
+  company: Pick<Company, 'gstin' | 'tax_regime' | 'registration_type' | 'einvoice_enabled'>,
+  invoice: Pick<Invoice, 'doc_type' | 'status'>,
+  party?: Pick<Party, 'gstin' | 'gst_treatment' | 'name'> | null,
+): { ok: boolean; status: number; error?: string } {
+  if (!isEinvoiceEnabled(company)) {
+    return { ok: false, status: 403, error: 'E-Invoicing is disabled in Company Compliance settings.' };
+  }
+  const regType = getCompanyRegistrationType(company);
+  if (regType === 'composition') {
+    return { ok: false, status: 400, error: 'E-Invoice is not applicable for Composition scheme taxpayers.' };
+  }
+  if (regType === 'unregistered') {
+    return { ok: false, status: 400, error: 'E-Invoice is not applicable for Unregistered businesses.' };
+  }
+  if (invoice.status === 'cancelled') {
+    return { ok: false, status: 400, error: 'Cannot generate E-Invoice for a cancelled document.' };
+  }
+  if (invoice.doc_type === 'purchase') {
+    return { ok: false, status: 400, error: 'E-Invoice applies only to outward Sales, Credit Notes, and Debit Notes.' };
+  }
+  const buyerGstin = (party?.gstin || '').trim().toUpperCase();
+  if (!buyerGstin) {
+    return { ok: false, status: 400, error: 'E-Invoice is only for B2B transactions. Buyer GSTIN is required (B2C is blocked).' };
+  }
+  if (!isValidGstin(buyerGstin)) {
+    return { ok: false, status: 400, error: `Buyer GSTIN "${buyerGstin}" is invalid. Expected 15-character GSTIN format.` };
+  }
+  return { ok: true, status: 200 };
+}
+
+function formatDateDdmmyyyy(isoDate: string): string {
+  const m = (isoDate || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (m) return `${m[3]}/${m[2]}/${m[1]}`;
+  return isoDate || '';
+}
+
+function extractPin(address: string): number {
+  const m = (address || '').match(/\b([1-9][0-9]{5})\b/);
+  return m ? Number(m[1]) : 0;
+}
+
+/**
+ * Generates official Indian IRP E-Invoice JSON schema v1.1 (without GSP).
+ * Validates GSTINs, HSN length (6+ digits when annual_turnover > ₹5 Cr), and totals consistency.
+ */
+export function buildEInvoiceJson(
+  company: Company,
+  invoice: Invoice,
+  party: Party | null | undefined,
+  items: InvoiceItem[],
+): { ok: boolean; errors: string[]; json?: Record<string, unknown> } {
+  const eligibility = canGenerateEInvoice(company, invoice, party);
+  if (!eligibility.ok) {
+    return { ok: false, errors: [eligibility.error || 'Invoice is not eligible for E-Invoice.'] };
+  }
+
+  const errors: string[] = [];
+  const sellerGstin = (company.gstin || '').trim().toUpperCase();
+  const buyerGstin = (party?.gstin || '').trim().toUpperCase();
+  if (!isValidGstin(sellerGstin)) {
+    errors.push(`Seller GSTIN "${sellerGstin || 'empty'}" is missing or invalid.`);
+  }
+  if (!isValidGstin(buyerGstin)) {
+    errors.push(`Buyer GSTIN "${buyerGstin || 'empty'}" is missing or invalid.`);
+  }
+  if (!items.length) {
+    errors.push('Invoice has no line items.');
+  }
+
+  const turnover = Number(company.annual_turnover || 0);
+  const minHsnDigits = turnover > 50000000 ? 6 : 4;
+  for (const line of items) {
+    const hsn = (line.hsn_sac || '').replace(/\D/g, '');
+    if (!hsn) {
+      errors.push(`Item "${line.item_name}" is missing HSN/SAC code.`);
+    } else if (hsn.length < minHsnDigits) {
+      errors.push(
+        turnover > 50000000
+          ? `Item "${line.item_name}" HSN "${line.hsn_sac}" must be at least 6 digits because annual turnover exceeds ₹5 Cr.`
+          : `Item "${line.item_name}" HSN "${line.hsn_sac}" must be at least 4 digits.`,
+      );
+    }
+  }
+
+  const sumTaxable = round2(items.reduce((s, l) => s + Number(l.taxable_value || 0), 0));
+  const sumCgst = round2(items.reduce((s, l) => s + Number(l.cgst || 0), 0));
+  const sumSgst = round2(items.reduce((s, l) => s + Number(l.sgst || 0), 0));
+  const sumIgst = round2(items.reduce((s, l) => s + Number(l.igst || 0), 0));
+  const sumCess = round2(items.reduce((s, l) => s + Number(l.cess || 0), 0));
+  const computedGrand = round2(sumTaxable + sumCgst + sumSgst + sumIgst + sumCess + Number(invoice.round_off || 0));
+
+  if (Math.abs(sumTaxable - Number(invoice.subtotal || 0)) > 0.05) {
+    errors.push(`Line taxable sum (₹${sumTaxable.toFixed(2)}) does not match invoice subtotal (₹${Number(invoice.subtotal || 0).toFixed(2)}).`);
+  }
+  if (Math.abs(sumCgst - Number(invoice.cgst_total || 0)) > 0.05) {
+    errors.push(`Line CGST sum (₹${sumCgst.toFixed(2)}) does not match invoice CGST total (₹${Number(invoice.cgst_total || 0).toFixed(2)}).`);
+  }
+  if (Math.abs(sumSgst - Number(invoice.sgst_total || 0)) > 0.05) {
+    errors.push(`Line SGST sum (₹${sumSgst.toFixed(2)}) does not match invoice SGST total (₹${Number(invoice.sgst_total || 0).toFixed(2)}).`);
+  }
+  if (Math.abs(sumIgst - Number(invoice.igst_total || 0)) > 0.05) {
+    errors.push(`Line IGST sum (₹${sumIgst.toFixed(2)}) does not match invoice IGST total (₹${Number(invoice.igst_total || 0).toFixed(2)}).`);
+  }
+  if (Math.abs(computedGrand - Number(invoice.grand_total || 0)) > 0.05) {
+    errors.push(`Computed total (₹${computedGrand.toFixed(2)}) does not match invoice grand total (₹${Number(invoice.grand_total || 0).toFixed(2)}).`);
+  }
+
+  if (errors.length > 0) {
+    return { ok: false, errors };
+  }
+
+  const regType = getCompanyRegistrationType(company);
+  const docTyp = invoice.doc_type === 'credit_note' ? 'CRN' : invoice.doc_type === 'debit_note' ? 'DBN' : 'INV';
+  const supTyp = party?.gst_treatment === 'sez' || regType === 'sez' ? 'SEZWP' : 'B2B';
+  const sellerState = (company.state_code || sellerGstin.slice(0, 2)).padStart(2, '0');
+  const buyerState = (invoice.place_of_supply || party?.state_code || buyerGstin.slice(0, 2)).padStart(2, '0');
+  const sellerPin = extractPin(company.address || '');
+  const buyerPin = extractPin(party?.address || '');
+
+  const json: Record<string, unknown> = {
+    Version: '1.1',
+    TranDtls: {
+      TaxSch: 'GST',
+      SupTyp: supTyp,
+      RegRev: 'N',
+      IgstOnIntra: 'N',
+    },
+    DocDtls: {
+      Typ: docTyp,
+      No: invoice.invoice_no,
+      Dt: formatDateDdmmyyyy(invoice.invoice_date),
+    },
+    SellerDtls: {
+      Gstin: sellerGstin,
+      LglNm: company.name,
+      TrdNm: company.name,
+      Addr1: (company.address || company.name).slice(0, 100),
+      Loc: (company.state_name || 'India').slice(0, 50),
+      Pin: sellerPin || undefined,
+      Stcd: sellerState,
+      Ph: company.phone || undefined,
+      Em: company.email || undefined,
+    },
+    BuyerDtls: {
+      Gstin: buyerGstin,
+      LglNm: party?.name || invoice.party_name || buyerGstin,
+      TrdNm: party?.name || invoice.party_name || buyerGstin,
+      Pos: buyerState,
+      Addr1: (party?.address || party?.name || 'India').slice(0, 100),
+      Loc: (party?.state_name || company.state_name || 'India').slice(0, 50),
+      Pin: buyerPin || undefined,
+      Stcd: buyerState,
+      Ph: party?.phone || undefined,
+      Em: party?.email || undefined,
+    },
+    ItemList: items.map((line, idx) => {
+      const totAmt = round2(Number(line.qty || 0) * Number(line.rate || 0));
+      const discount = round2(totAmt - Number(line.taxable_value || 0));
+      return {
+        SlNo: String(idx + 1),
+        PrdDesc: line.item_name,
+        IsServc: (line.hsn_sac || '').startsWith('99') ? 'Y' : 'N',
+        HsnCd: (line.hsn_sac || '').replace(/\D/g, ''),
+        Qty: round2(Number(line.qty || 0)),
+        Unit: 'NOS',
+        UnitPrice: round2(Number(line.rate || 0)),
+        TotAmt: totAmt,
+        Discount: discount > 0 ? discount : 0,
+        AssAmt: round2(Number(line.taxable_value || 0)),
+        GstRt: round2(Number(line.gst_rate || 0)),
+        IgstAmt: round2(Number(line.igst || 0)),
+        CgstAmt: round2(Number(line.cgst || 0)),
+        SgstAmt: round2(Number(line.sgst || 0)),
+        CesRt: round2(Number(line.cess_rate || 0)),
+        CesAmt: round2(Number(line.cess || 0)),
+        TotItemVal: round2(Number(line.line_total || 0)),
+      };
+    }),
+    ValDtls: {
+      AssVal: sumTaxable,
+      CgstVal: sumCgst,
+      SgstVal: sumSgst,
+      IgstVal: sumIgst,
+      CesVal: sumCess,
+      Discount: 0,
+      OthChrg: 0,
+      RndOffAmt: round2(Number(invoice.round_off || 0)),
+      TotInvVal: round2(Number(invoice.grand_total || 0)),
+    },
+  };
+
+  return { ok: true, errors: [], json };
 }
 
 export function buildGstReturnSummary(
@@ -172,6 +378,7 @@ export function buildGstReturnSummary(
   company: Company,
   invoices: Array<Invoice & { party?: Party; items: InvoiceItem[] }>,
 ) {
+  const regType = getCompanyRegistrationType(company);
   const active = invoices.filter((inv) => inv.status !== 'cancelled' && inv.status !== 'draft');
   const sales = active.filter((inv) => inv.doc_type === 'sale');
   const creditNotes = active.filter((inv) => inv.doc_type === 'credit_note');
@@ -299,7 +506,7 @@ export function buildGstReturnSummary(
   const partyErrors: GstrValidationIssue[] = [];
   const invoiceErrors: GstrValidationIssue[] = [];
 
-  if (company.tax_regime === 'regular' && (!company.gstin || !isValidGstin(company.gstin))) {
+  if ((regType === 'regular' || regType === 'sez') && (!company.gstin || !isValidGstin(company.gstin))) {
     businessErrors.push({
       category: 'business',
       doc_no: 'PROFILE',
@@ -475,58 +682,73 @@ export function buildGstReturnSummary(
   const netIgst = Math.max(0, round2(outwardIgst - itcIgst));
   const netCess = Math.max(0, round2(outwardCess - itcCess));
 
+  const isUnregistered = regType === 'unregistered';
+  const rawCompRate = Number(company.composition_rate);
+  const compRate: 1 | 5 | 6 = rawCompRate === 5 || rawCompRate === 6 ? rawCompRate : 1;
+  const compositionTurnover = Math.max(0, outwardTaxable);
+  const compositionTax = regType === 'composition' ? round2((compositionTurnover * compRate) / 100) : 0;
+
   return {
     period,
     company,
+    registration_type: regType,
+    applicable: !isUnregistered,
+    composition: regType === 'composition'
+      ? {
+          rate: compRate,
+          taxable_turnover: compositionTurnover,
+          tax_payable: compositionTax,
+        }
+      : undefined,
     gstr1: {
-      b2b_count: b2bCount,
-      b2b_taxable: b2bTaxable,
-      b2b_tax: b2bTax,
-      b2cl_count: b2clCount,
-      b2cl_taxable: b2clTaxable,
-      b2cl_tax: b2clTax,
-      b2c_count: b2cCount,
-      b2c_taxable: b2cTaxable,
-      b2c_tax: b2cTax,
-      cdnr_count: cdnrCount,
-      cdnr_taxable: cdnrTaxable,
-      cdnr_tax: cdnrTax,
-      cdnur_count: cdnurCount,
-      cdnur_taxable: cdnurTaxable,
-      cdnur_tax: cdnurTax,
-      export_count: exportCount,
-      export_taxable: exportTaxable,
-      export_tax: exportTax,
-      nil_count: nilCount,
-      nil_taxable: nilTaxable,
+      b2b_count: isUnregistered ? 0 : b2bCount,
+      b2b_taxable: isUnregistered ? 0 : b2bTaxable,
+      b2b_tax: isUnregistered ? 0 : b2bTax,
+      b2cl_count: isUnregistered ? 0 : b2clCount,
+      b2cl_taxable: isUnregistered ? 0 : b2clTaxable,
+      b2cl_tax: isUnregistered ? 0 : b2clTax,
+      b2c_count: isUnregistered ? 0 : b2cCount,
+      b2c_taxable: isUnregistered ? 0 : b2cTaxable,
+      b2c_tax: isUnregistered ? 0 : b2cTax,
+      cdnr_count: isUnregistered ? 0 : cdnrCount,
+      cdnr_taxable: isUnregistered ? 0 : cdnrTaxable,
+      cdnr_tax: isUnregistered ? 0 : cdnrTax,
+      cdnur_count: isUnregistered ? 0 : cdnurCount,
+      cdnur_taxable: isUnregistered ? 0 : cdnurTaxable,
+      cdnur_tax: isUnregistered ? 0 : cdnurTax,
+      export_count: isUnregistered ? 0 : exportCount,
+      export_taxable: isUnregistered ? 0 : exportTaxable,
+      export_tax: isUnregistered ? 0 : exportTax,
+      nil_count: isUnregistered ? 0 : nilCount,
+      nil_taxable: isUnregistered ? 0 : nilTaxable,
       advance_received: 0,
       advance_adjusted: 0,
-      transactions,
+      transactions: isUnregistered ? [] : transactions,
       errors: {
-        business: businessErrors,
-        item: itemErrors,
-        party: partyErrors,
-        invoice: invoiceErrors,
-        total: businessErrors.length + itemErrors.length + partyErrors.length + invoiceErrors.length,
+        business: isUnregistered ? [] : businessErrors,
+        item: isUnregistered ? [] : itemErrors,
+        party: isUnregistered ? [] : partyErrors,
+        invoice: isUnregistered ? [] : invoiceErrors,
+        total: isUnregistered ? 0 : businessErrors.length + itemErrors.length + partyErrors.length + invoiceErrors.length,
       },
-      hsn_summary: Array.from(hsnMap.values()),
+      hsn_summary: isUnregistered ? [] : Array.from(hsnMap.values()),
     },
     gstr3b: {
-      outward_taxable: outwardTaxable,
-      outward_cgst: outwardCgst,
-      outward_sgst: outwardSgst,
-      outward_igst: outwardIgst,
-      outward_cess: outwardCess,
-      itc_cgst: itcCgst,
-      itc_sgst: itcSgst,
-      itc_igst: itcIgst,
-      itc_cess: itcCess,
-      net_cgst_payable: netCgst,
-      net_sgst_payable: netSgst,
-      net_igst_payable: netIgst,
-      net_cess_payable: netCess,
-      total_net_payable: round2(netCgst + netSgst + netIgst + netCess),
+      outward_taxable: isUnregistered ? 0 : outwardTaxable,
+      outward_cgst: isUnregistered ? 0 : outwardCgst,
+      outward_sgst: isUnregistered ? 0 : outwardSgst,
+      outward_igst: isUnregistered ? 0 : outwardIgst,
+      outward_cess: isUnregistered ? 0 : outwardCess,
+      itc_cgst: isUnregistered || regType === 'composition' ? 0 : itcCgst,
+      itc_sgst: isUnregistered || regType === 'composition' ? 0 : itcSgst,
+      itc_igst: isUnregistered || regType === 'composition' ? 0 : itcIgst,
+      itc_cess: isUnregistered || regType === 'composition' ? 0 : itcCess,
+      net_cgst_payable: isUnregistered || regType === 'composition' ? 0 : netCgst,
+      net_sgst_payable: isUnregistered || regType === 'composition' ? 0 : netSgst,
+      net_igst_payable: isUnregistered || regType === 'composition' ? 0 : netIgst,
+      net_cess_payable: isUnregistered || regType === 'composition' ? 0 : netCess,
+      total_net_payable: isUnregistered ? 0 : regType === 'composition' ? compositionTax : round2(netCgst + netSgst + netIgst + netCess),
     },
-    gstr2b_itc: gstr2bItc,
+    gstr2b_itc: isUnregistered ? [] : gstr2bItc,
   };
 }

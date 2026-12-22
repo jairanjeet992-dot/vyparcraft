@@ -1,4 +1,6 @@
 export type TaxRegime = 'regular' | 'composition';
+export type RegistrationType = 'regular' | 'composition' | 'unregistered' | 'sez';
+export type EinvoiceMode = 'json_export' | 'manual' | 'gsp';
 export type PartyType = 'customer' | 'supplier' | 'both';
 export type GstTreatment = 'registered' | 'unregistered' | 'composition' | 'sez';
 export type DocType = 'sale' | 'purchase' | 'credit_note' | 'debit_note';
@@ -11,6 +13,19 @@ export interface Company {
   state_code: string;
   state_name: string;
   tax_regime: TaxRegime;
+  registration_type?: RegistrationType;
+  annual_turnover?: number;
+  einvoice_enabled?: number | boolean;
+  einvoice_mode?: EinvoiceMode;
+  eway_enabled?: number | boolean;
+  eway_threshold?: number;
+  composition_rate?: number;
+  tds_enabled?: number | boolean;
+  tcs_enabled?: number | boolean;
+  reverse_charge_enabled?: number | boolean;
+  cess_enabled?: number | boolean;
+  stop_negative_stock?: number | boolean;
+  audit_logging_enabled?: number | boolean;
   fy_start: string;
   books_locked_until?: string;
   address: string;
@@ -422,7 +437,10 @@ export interface Invoice {
   status: InvoiceStatus;
   irn: string | null;
   ack_no: string | null;
+  ack_date?: string | null;
+  signed_qr?: string | null;
   eway_bill_no: string | null;
+  eway_valid_until?: string | null;
   orig_invoice_no?: string;
   orig_invoice_date?: string;
   meta_json?: string;
@@ -472,6 +490,13 @@ export interface AuditTrail {
 export interface GstReturnSummary {
   period: string;
   company: Company;
+  registration_type?: RegistrationType;
+  applicable?: boolean;
+  composition?: {
+    rate: 1 | 5 | 6;
+    taxable_turnover: number;
+    tax_payable: number;
+  };
   gstr1: {
     b2b_count: number;
     b2b_taxable: number;

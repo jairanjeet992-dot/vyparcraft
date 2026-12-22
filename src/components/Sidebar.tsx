@@ -22,6 +22,7 @@ import {
   Wallet,
   Wrench,
 } from 'lucide-react';
+import { getCompanyBoolPref } from '../utils/appPrefs';
 import type { Company } from '../types';
 
 export type NavTab =
@@ -161,13 +162,14 @@ export function Sidebar({
   };
 
   const isChildVisible = (child: NavChild): boolean => {
+    const cid = activeCompany?.id;
     if (child.id === 'estimates') {
-      if (child.subTab === 'estimate' && localStorage.getItem('vyparcraft_mod_estimate') === 'false') return false;
-      if (child.subTab === 'proforma' && localStorage.getItem('vyparcraft_mod_proforma') === 'false') return false;
-      if ((child.subTab === 'sale_order' || child.subTab === 'purchase_order') && localStorage.getItem('vyparcraft_mod_order') === 'false') return false;
-      if (child.subTab === 'delivery_challan' && localStorage.getItem('vyparcraft_mod_challan') === 'false') return false;
+      if (child.subTab === 'estimate' && !getCompanyBoolPref('vyparcraft_mod_estimate', true, cid)) return false;
+      if (child.subTab === 'proforma' && !getCompanyBoolPref('vyparcraft_mod_proforma', true, cid)) return false;
+      if ((child.subTab === 'sale_order' || child.subTab === 'purchase_order') && !getCompanyBoolPref('vyparcraft_mod_order', true, cid)) return false;
+      if (child.subTab === 'delivery_challan' && !getCompanyBoolPref('vyparcraft_mod_challan', true, cid)) return false;
     }
-    if (child.id === 'audit' && localStorage.getItem('vyparcraft_audit_on') === 'false') return false;
+    if (child.id === 'audit' && activeCompany?.audit_logging_enabled === 0) return false;
     return true;
   };
 

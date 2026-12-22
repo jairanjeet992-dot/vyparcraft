@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Ban, CheckCircle2, FileSpreadsheet, FileText, Plus, Printer, QrCode, RotateCcw, ScanLine, Share2, ShoppingCart, Trash2, Truck, X } from 'lucide-react';
+import { Ban, CheckCircle2, FileSpreadsheet, FileText, Lock, Plus, Printer, QrCode, RotateCcw, ScanLine, Share2, ShoppingCart, Trash2, Truck, X } from 'lucide-react';
 import { api, csvCell, formatINR } from '../api';
+import { EInvoiceModal } from './EInvoiceModal';
 import { InvoicePreviewModal } from './InvoicePreviewModal';
 import { isUtgstState, suggestGstRate } from '../utils/hsnRates';
 import { getPrintSettings } from '../utils/printSettings';
@@ -36,7 +37,8 @@ export function BillingView({ company, parties, items, invoices, payments = [], 
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`;
   });
   const [dateTo, setDateTo] = useState(() => new Date().toISOString().slice(0, 10));
-  const [vPrefs, setVPrefs] = useState(() => getVyaparPrefs());
+  const [vPrefs, setVPrefs] = useState(() => getVyaparPrefs(company.id));
+  const [complianceInvoice, setComplianceInvoice] = useState<{ invoice: Invoice; tab: 'json' | 'irn' | 'eway' } | null>(null);
   const [posMode, setPosMode] = useState(false);
   const [posSearch, setPosSearch] = useState('');
   const [posCart, setPosCart] = useState<InvoiceItemInput[]>([]);
@@ -47,16 +49,21 @@ export function BillingView({ company, parties, items, invoices, payments = [], 
   });
   const [docType, setDocType] = useState<DocType>('sale');
   const [invoiceNo, setInvoiceNo] = useState(() =>
-    formatNextInvoiceNo(company.id, invoices.length, getVyaparPrefs().docPrefixes.sale),
+    formatNextInvoiceNo(company.id, invoices.length, getVyaparPrefs(company.id).docPrefixes.sale),
   );
   const [paymentType, setPaymentType] = useState<'Cash' | 'UPI' | 'Bank' | 'Cheque'>('Cash');
-  const [roundOffEnabled, setRoundOffEnabled] = useState(() => getVyaparPrefs().roundOffTo1);
+  const [roundOffEnabled, setRoundOffEnabled] = useState(() => getVyaparPrefs(company.id).roundOffTo1);
   const [itcByRow, setItcByRow] = useState<Record<number, string>>({});
 
   useEffect(() => {
-    const latest = getVyaparPrefs();
+    const latest = getVyaparPrefs(company.id);
     setVPrefs(latest);
-    if (!quickLaunch) return;
+    if (!quickLaunch) {
+      setStatus(latest.cashSaleByDefault ? 'paid' : 'posted');
+      setPriceWithTax(latest.defaultPriceWithTax);
+      setRoundOffEnabled(latest.roundOffTo1);
+      return;
+    }
     if (quickLaunch.pos) {
       setPosMode(true);
       setShowForm(false);
@@ -87,8 +94,8 @@ export function BillingView({ company, parties, items, invoices, payments = [], 
   const [invoiceTime, setInvoiceTime] = useState(() => new Date().toTimeString().slice(0, 5));
   const [partyId, setPartyId] = useState<number>(parties[0]?.id ?? 0);
   const [placeOfSupply, setPlaceOfSupply] = useState<string>(parties[0]?.state_code ?? company.state_code);
-  const [status, setStatus] = useState<'posted' | 'paid'>(() => (getVyaparPrefs().cashSaleByDefault ? 'paid' : 'posted'));
-  const [priceWithTax, setPriceWithTax] = useState<boolean>(() => getVyaparPrefs().defaultPriceWithTax);
+  const [status, setStatus] = useState<'posted' | 'paid'>(() => (getVyaparPrefs(company.id).cashSaleByDefault ? 'paid' : 'posted'));
+  const [priceWithTax, setPriceWithTax] = useState<boolean>(() => getVyaparPrefs(company.id).defaultPriceWithTax);
   const [origInvoiceNo, setOrigInvoiceNo] = useState('');
   const [origInvoiceDate, setOrigInvoiceDate] = useState('');
   const [billingName, setBillingName] = useState('');
@@ -241,10 +248,16 @@ export function BillingView({ company, parties, items, invoices, payments = [], 
     let totalQty = 0;
     let freeQtyTotal = 0;
     const txDiscFactor = vPrefs.txnWiseDiscount && txnDiscountPct > 0 ? Math.max(0, 1 - txnDiscountPct / 100) : 1;
+    const chargeZeroTax =
+      !vPrefs.enableGst ||
+      ((company.registration_type === 'composition' ||
+        company.registration_type === 'unregistered' ||
+        company.tax_regime === 'composition') &&
+        (docType === 'sale' || docType === 'credit_note'));
     lines.forEach((l, idx) => {
       totalQty += Number(l.qty) || 0;
       freeQtyTotal += Number(lineExtras[idx]?.freeQty) || 0;
-      const effGstRate = !vPrefs.enableGst || (company.tax_regime === 'composition' && docType === 'sale')
+      const effGstRate = chargeZeroTax
         ? 0
         : vPrefs.txnWiseTax && txnTaxRate !== ''
           ? Number(txnTaxRate)
@@ -264,10 +277,12 @@ export function BillingView({ company, parties, items, invoices, payments = [], 
     const exactGrand = subtotal + cgst + sgst + igst + add;
     const grand = roundOffEnabled ? Math.round(exactGrand) : Math.round(exactGrand * 100) / 100;
     const roundOff = Math.round((grand - exactGrand) * 100) / 100;
-    const tcsAmount = vPrefs.enableTcs && tcsRate > 0 ? Math.round(grand * (tcsRate / 100) * 100) / 100 : 0;
-    const tdsAmount = vPrefs.enableTds && tdsRate > 0 ? Math.round(subtotal * (tdsRate / 100) * 100) / 100 : 0;
+    const tcsOn = Boolean(company.tcs_enabled) || vPrefs.enableTcs;
+    const tdsOn = Boolean(company.tds_enabled) || vPrefs.enableTds;
+    const tcsAmount = tcsOn && tcsRate > 0 ? Math.round(grand * (tcsRate / 100) * 100) / 100 : 0;
+    const tdsAmount = tdsOn && tdsRate > 0 ? Math.round(subtotal * (tdsRate / 100) * 100) / 100 : 0;
     return { subtotal, cgst, sgst, igst, add, grand, roundOff, totalQty, freeQtyTotal, tcsAmount, tdsAmount };
-  }, [lines, lineExtras, isInterstate, company.tax_regime, docType, priceWithTax, additionalCharges, roundOffEnabled, vPrefs, txnDiscountPct, txnTaxRate, tcsRate, tdsRate]);
+  }, [lines, lineExtras, isInterstate, company.tax_regime, company.registration_type, company.tcs_enabled, company.tds_enabled, docType, priceWithTax, additionalCharges, roundOffEnabled, vPrefs, txnDiscountPct, txnTaxRate, tcsRate, tdsRate]);
 
   const filteredInvoices = useMemo(() => {
     const now = new Date();
@@ -327,13 +342,13 @@ export function BillingView({ company, parties, items, invoices, payments = [], 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    if (docType === 'sale' && localStorage.getItem('vyparcraft_stop_neg_stock') !== 'false') {
+    if (docType === 'sale' && company.stop_negative_stock !== 0) {
       for (const l of lines) {
         if (!l.item_id) continue;
         const catalogItem = items.find((it) => it.id === l.item_id);
         if (catalogItem && l.qty > catalogItem.stock_qty) {
           setError(
-            `Insufficient stock for "${catalogItem.name}" (Available: ${catalogItem.stock_qty}, Requested: ${l.qty}). Disable "Stop Sale on Negative Stock" in Settings to override.`,
+            `Insufficient stock for "${catalogItem.name}" (Available: ${catalogItem.stock_qty}, Requested: ${l.qty}). Disable "Stop Sale on Negative Stock" in Settings → Compliance to override.`,
           );
           return;
         }
@@ -342,13 +357,18 @@ export function BillingView({ company, parties, items, invoices, payments = [], 
     setSubmitting(true);
     try {
       const txDiscFactor = vPrefs.txnWiseDiscount && txnDiscountPct > 0 ? Math.max(0, 1 - txnDiscountPct / 100) : 1;
+      const chargeZeroTax =
+        !vPrefs.enableGst ||
+        ((company.registration_type === 'composition' ||
+          company.registration_type === 'unregistered' ||
+          company.tax_regime === 'composition') &&
+          (docType === 'sale' || docType === 'credit_note'));
       const normalizedLines = lines.map((l) => {
-        const effRate =
-          !vPrefs.enableGst || (company.tax_regime === 'composition' && docType === 'sale')
-            ? 0
-            : vPrefs.txnWiseTax && txnTaxRate !== ''
-              ? Number(txnTaxRate)
-              : l.gst_rate;
+        const effRate = chargeZeroTax
+          ? 0
+          : vPrefs.txnWiseTax && txnTaxRate !== ''
+            ? Number(txnTaxRate)
+            : l.gst_rate;
         const baseRate = priceWithTax && effRate > 0 ? l.rate / (1 + effRate / 100) : l.rate;
         const rate = Math.round(baseRate * txDiscFactor * 100) / 100;
         const discount_pct = vPrefs.itemWiseDiscount ? l.discount_pct : 0;
@@ -357,13 +377,14 @@ export function BillingView({ company, parties, items, invoices, payments = [], 
       const combinedNotes = [notes.trim(), vPrefs.showDueDateTerms && terms.trim() ? `Terms: ${terms.trim()}` : '']
         .filter(Boolean)
         .join('\n');
+      const rcmOn = Boolean(company.reverse_charge_enabled) || vPrefs.enableReverseCharge;
       const meta: InvoiceMeta = {
         ...(vPrefs.addTimeOnTxn && invoiceTime ? { txn_time: invoiceTime } : {}),
         ...(vPrefs.showBillingName && billingName.trim() ? { billing_name: billingName.trim() } : {}),
         ...(vPrefs.showShippingAddress && shippingAddress.trim() ? { shipping_address: shippingAddress.trim() } : {}),
         ...(vPrefs.showCustomerPo && poNo.trim() ? { po_no: poNo.trim(), po_date: poDate } : {}),
         ...(vPrefs.showDueDateTerms && dueDate ? { due_date: dueDate } : {}),
-        ...(vPrefs.enableReverseCharge && reverseCharge ? { reverse_charge: true } : {}),
+        ...(rcmOn && reverseCharge ? { reverse_charge: true } : {}),
         ...(liveTotals.tcsAmount > 0 ? { tcs_rate: tcsRate, tcs_amount: liveTotals.tcsAmount } : {}),
         ...(liveTotals.tdsAmount > 0 ? { tds_rate: tdsRate, tds_amount: liveTotals.tdsAmount } : {}),
         ...(vPrefs.txnWiseDiscount && txnDiscountPct > 0 ? { txn_discount_pct: txnDiscountPct } : {}),
@@ -392,7 +413,7 @@ export function BillingView({ company, parties, items, invoices, payments = [], 
       });
       await onRefresh();
       setShowForm(false);
-      const latestPrefs = getVyaparPrefs();
+      const latestPrefs = getVyaparPrefs(company.id);
       setVPrefs(latestPrefs);
       if (!latestPrefs.noPostSavePreview) {
         const dp = getPrintSettings().defaultPrinter;
@@ -404,16 +425,6 @@ export function BillingView({ company, parties, items, invoices, payments = [], 
     } finally {
       setSubmitting(false);
     }
-  };
-
-  const handleIrn = async (id: number) => {
-    await api.generateIrn(id);
-    await onRefresh();
-  };
-
-  const handleEway = async (id: number) => {
-    await api.generateEwayBill(id);
-    await onRefresh();
   };
 
   const handleConvertReturn = async (inv: Invoice) => {
@@ -1089,7 +1100,7 @@ export function BillingView({ company, parties, items, invoices, payments = [], 
                   </div>
                 ) : null,
               )}
-              {vPrefs.enableReverseCharge && (
+              {(Boolean(company.reverse_charge_enabled) || vPrefs.enableReverseCharge) && (
                 <label className="flex items-center gap-2 font-semibold text-amber-800 cursor-pointer self-end pb-1.5">
                   <input
                     type="checkbox"
@@ -1097,7 +1108,7 @@ export function BillingView({ company, parties, items, invoices, payments = [], 
                     onChange={(e) => setReverseCharge(e.target.checked)}
                     className="accent-amber-600"
                   />
-                  Reverse Charge (RCM)
+                  Reverse Charge (RCM — note only)
                 </label>
               )}
             </div>
@@ -1471,9 +1482,9 @@ export function BillingView({ company, parties, items, invoices, payments = [], 
                   </select>
                 </div>
               )}
-              {vPrefs.enableTcs && (
+              {(Boolean(company.tcs_enabled) || vPrefs.enableTcs) && (
                 <div>
-                  <label className="block text-xs font-medium text-slate-600 mb-1">TCS Rate</label>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">TCS Rate <span className="text-[10px] text-amber-700">(note only)</span></label>
                   <select
                     value={tcsRate}
                     onChange={(e) => setTcsRate(Number(e.target.value))}
@@ -1485,9 +1496,9 @@ export function BillingView({ company, parties, items, invoices, payments = [], 
                   </select>
                 </div>
               )}
-              {vPrefs.enableTds && (
+              {(Boolean(company.tds_enabled) || vPrefs.enableTds) && (
                 <div>
-                  <label className="block text-xs font-medium text-slate-600 mb-1">TDS Rate</label>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">TDS Rate <span className="text-[10px] text-amber-700">(note only)</span></label>
                   <select
                     value={tdsRate}
                     onChange={(e) => setTdsRate(Number(e.target.value))}
@@ -1523,10 +1534,10 @@ export function BillingView({ company, parties, items, invoices, payments = [], 
                 )
               )}
               {liveTotals.tcsAmount > 0 && (
-                <div className="text-slate-600">TCS ({tcsRate}%): {formatINR(liveTotals.tcsAmount)}</div>
+                <div className="text-slate-600 text-xs">TCS ({tcsRate}% — note only): {formatINR(liveTotals.tcsAmount)}</div>
               )}
               {liveTotals.tdsAmount > 0 && (
-                <div className="text-amber-700 text-xs">TDS ({tdsRate}% Memo): - {formatINR(liveTotals.tdsAmount)}</div>
+                <div className="text-amber-700 text-xs">TDS ({tdsRate}% — note only): - {formatINR(liveTotals.tdsAmount)}</div>
               )}
               <div className="flex items-center justify-end gap-2 text-xs text-slate-600">
                 <label className="inline-flex items-center gap-1.5 cursor-pointer">
@@ -1585,7 +1596,7 @@ export function BillingView({ company, parties, items, invoices, payments = [], 
             <button
               type="button"
               onClick={() => {
-                const latest = getVyaparPrefs();
+                const latest = getVyaparPrefs(company.id);
                 setVPrefs(latest);
                 setDocType('purchase');
                 setInvoiceNo(formatNextInvoiceNo(company.id, invoices.length, latest.docPrefixes.purchase || 'PUR'));
@@ -1615,11 +1626,30 @@ export function BillingView({ company, parties, items, invoices, payments = [], 
             <tbody className="divide-y divide-slate-100">
               {filteredInvoices.map((inv) => {
                 const balanceDue = inv.status === 'paid' || inv.status === 'cancelled' ? 0 : inv.grand_total;
+                const einvoiceOn =
+                  Boolean(company.einvoice_enabled) &&
+                  company.registration_type !== 'composition' &&
+                  company.registration_type !== 'unregistered';
+                const isB2bDoc =
+                  (inv.doc_type === 'sale' || inv.doc_type === 'credit_note' || inv.doc_type === 'debit_note') &&
+                  Boolean(inv.party_gstin) &&
+                  inv.status !== 'cancelled';
+                const ewayOn = company.eway_enabled !== 0 && company.eway_enabled !== false;
+                const ewayThreshold = Number(company.eway_threshold) > 0 ? Number(company.eway_threshold) : 50000;
+                const needsEway = ewayOn && !inv.eway_bill_no && inv.doc_type === 'sale' && inv.grand_total >= ewayThreshold && inv.status !== 'cancelled';
+                const irnLocked = Boolean(inv.irn);
                 return (
                   <tr key={inv.id} className="hover:bg-slate-50">
                     <td className="px-4 py-3 text-xs text-slate-600">{inv.invoice_date}</td>
                     <td className="px-4 py-3 font-semibold text-slate-900">
-                      <div>{inv.invoice_no}</div>
+                      <div className="flex items-center gap-1.5">
+                        <span>{inv.invoice_no}</span>
+                        {irnLocked && (
+                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200" title="Locked after IRN saved">
+                            <Lock className="w-2.5 h-2.5" /> Locked
+                          </span>
+                        )}
+                      </div>
                       {inv.orig_invoice_no && (
                         <div className="text-[11px] font-normal text-amber-700">Ref: {inv.orig_invoice_no}</div>
                       )}
@@ -1639,10 +1669,16 @@ export function BillingView({ company, parties, items, invoices, payments = [], 
                     <td className="px-4 py-3 text-xs space-y-1">
                       {inv.irn ? (
                         <div className="text-emerald-700 font-medium">IRN: {inv.irn.slice(0, 12)}...</div>
+                      ) : einvoiceOn && isB2bDoc ? (
+                        <span className="text-amber-700 font-medium">IRN pending</span>
                       ) : (
-                        <span className="text-slate-400">No IRN</span>
+                        <span className="text-slate-400">—</span>
                       )}
-                      {inv.eway_bill_no && <div className="text-blue-700 font-medium">{inv.eway_bill_no}</div>}
+                      {inv.eway_bill_no ? (
+                        <div className="text-blue-700 font-medium">EWB: {inv.eway_bill_no}</div>
+                      ) : needsEway ? (
+                        <div className="text-amber-700 text-[11px]">E-Way due (&ge; {formatINR(ewayThreshold)})</div>
+                      ) : null}
                     </td>
                     <td className="px-4 py-3 text-right">
                       <div className="inline-flex items-center gap-1.5">
@@ -1655,19 +1691,19 @@ export function BillingView({ company, parties, items, invoices, payments = [], 
                             <CheckCircle2 className="w-4 h-4" />
                           </button>
                         )}
-                        {!inv.irn && inv.doc_type === 'sale' && inv.party_gstin && (
+                        {einvoiceOn && isB2bDoc && (
                           <button
-                            onClick={() => handleIrn(inv.id)}
-                            title="Generate E-Invoice IRN"
+                            onClick={() => setComplianceInvoice({ invoice: inv, tab: inv.irn ? 'irn' : 'json' })}
+                            title={inv.irn ? 'View Saved IRN' : 'E-Invoice JSON Export / Manual IRN'}
                             className="p-1.5 rounded hover:bg-indigo-50 text-indigo-600"
                           >
                             <QrCode className="w-4 h-4" />
                           </button>
                         )}
-                        {!inv.eway_bill_no && inv.grand_total >= 50000 && (
+                        {ewayOn && inv.status !== 'cancelled' && (inv.eway_bill_no || needsEway) && (
                           <button
-                            onClick={() => handleEway(inv.id)}
-                            title="Generate E-Way Bill"
+                            onClick={() => setComplianceInvoice({ invoice: inv, tab: 'eway' })}
+                            title="Manual E-Way Bill Entry"
                             className="p-1.5 rounded hover:bg-amber-50 text-amber-600"
                           >
                             <Truck className="w-4 h-4" />
@@ -1696,7 +1732,7 @@ export function BillingView({ company, parties, items, invoices, payments = [], 
                         >
                           <FileText className="w-4 h-4" />
                         </button>
-                        {inv.status !== 'cancelled' && (
+                        {inv.status !== 'cancelled' && !irnLocked && (
                           <button
                             onClick={async () => {
                               await api.cancelInvoice(inv.id);
@@ -1726,7 +1762,20 @@ export function BillingView({ company, parties, items, invoices, payments = [], 
           initialFormat={printFormat}
           onClose={() => {
             setPrintInvoice(null);
-            setVPrefs(getVyaparPrefs());
+            setVPrefs(getVyaparPrefs(company.id));
+          }}
+        />
+      )}
+
+      {complianceInvoice && (
+        <EInvoiceModal
+          company={company}
+          invoice={complianceInvoice.invoice}
+          initialTab={complianceInvoice.tab}
+          onClose={() => setComplianceInvoice(null)}
+          onUpdated={async () => {
+            await onRefresh();
+            setComplianceInvoice(null);
           }}
         />
       )}

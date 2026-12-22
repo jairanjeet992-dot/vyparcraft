@@ -4,10 +4,13 @@ import { pathToFileURL } from 'node:url';
 import { db, logAudit, seedIfEmpty } from './db.ts';
 import {
   INDIAN_STATES,
+  buildEInvoiceJson,
   buildGstReturnSummary,
+  canGenerateEInvoice,
   computeInvoiceTax,
-  generateDeterministicIrn,
-  generateEwayBillNo,
+  getCompanyRegistrationType,
+  isEinvoiceEnabled,
+  isEwayEnabled,
 } from './gstEngine.ts';
 import {
   answerTaxQuestion,
@@ -69,57 +72,162 @@ app.get('/api/companies', (_req, res) => {
   res.json(rows);
 });
 
+function normalizeComplianceInput(body: Record<string, unknown>, existing?: Company) {
+  const rawReg = body.registration_type ?? existing?.registration_type ?? (body.tax_regime === 'composition' ? 'composition' : existing?.tax_regime === 'composition' ? 'composition' : 'regular');
+  const registration_type = ['regular', 'composition', 'unregistered', 'sez'].includes(String(rawReg))
+    ? (String(rawReg) as 'regular' | 'composition' | 'unregistered' | 'sez')
+    : null;
+  if (!registration_type) {
+    return { error: 'Invalid registration_type. Must be regular, composition, unregistered, or sez.' };
+  }
+
+  const rawEinvoiceMode = body.einvoice_mode ?? existing?.einvoice_mode ?? 'json_export';
+  if (rawEinvoiceMode === 'gsp') {
+    return { error: 'GSP E-Invoice mode is coming soon and cannot be enabled yet. Choose json_export or manual.' };
+  }
+  const einvoice_mode = rawEinvoiceMode === 'manual' ? 'manual' : 'json_export';
+
+  const rawCompRate = body.composition_rate !== undefined ? Number(body.composition_rate) : (existing?.composition_rate ?? 1);
+  if (![1, 5, 6].includes(rawCompRate)) {
+    return { error: 'Invalid composition_rate. Must be 1, 5, or 6.' };
+  }
+
+  const annual_turnover = Math.max(0, Number(body.annual_turnover ?? existing?.annual_turnover ?? 0) || 0);
+  const eway_threshold = Math.max(0, Number(body.eway_threshold ?? existing?.eway_threshold ?? 50000) || 50000);
+  const toBoolInt = (val: unknown, fallback: number | boolean | undefined, defaultVal: number) => {
+    if (val === undefined) return fallback === undefined ? defaultVal : (fallback ? 1 : 0);
+    return val ? 1 : 0;
+  };
+
+  const einvoice_enabled = registration_type === 'composition' || registration_type === 'unregistered'
+    ? 0
+    : toBoolInt(body.einvoice_enabled, existing?.einvoice_enabled, 0);
+  const tax_regime = registration_type === 'composition' ? 'composition' : 'regular';
+
+  return {
+    registration_type,
+    tax_regime,
+    annual_turnover,
+    einvoice_enabled,
+    einvoice_mode,
+    eway_enabled: toBoolInt(body.eway_enabled, existing?.eway_enabled, 1),
+    eway_threshold,
+    composition_rate: rawCompRate as 1 | 5 | 6,
+    tds_enabled: toBoolInt(body.tds_enabled, existing?.tds_enabled, 0),
+    tcs_enabled: toBoolInt(body.tcs_enabled, existing?.tcs_enabled, 0),
+    reverse_charge_enabled: toBoolInt(body.reverse_charge_enabled, existing?.reverse_charge_enabled, 0),
+    cess_enabled: toBoolInt(body.cess_enabled, existing?.cess_enabled, 1),
+    stop_negative_stock: toBoolInt(body.stop_negative_stock, existing?.stop_negative_stock, 1),
+    audit_logging_enabled: toBoolInt(body.audit_logging_enabled, existing?.audit_logging_enabled, 1),
+  };
+}
+
 app.post('/api/companies', (req, res) => {
-  const { name, gstin, state_code, state_name, tax_regime, fy_start, address, phone, email } = req.body;
+  const { name, gstin, state_code, state_name, fy_start, address, phone, email } = req.body;
   if (!name || !state_code) {
     res.status(400).json({ error: 'Company name and state_code are required' });
     return;
   }
+  const comp = normalizeComplianceInput(req.body);
+  if ('error' in comp) {
+    res.status(400).json({ error: comp.error });
+    return;
+  }
+  const cleanGstin = comp.registration_type === 'unregistered' ? '' : String(gstin || '').trim().toUpperCase();
   const stateObj = INDIAN_STATES.find((s) => s.code === state_code);
   const result = db
     .prepare(
-      `INSERT INTO companies (name, gstin, state_code, state_name, tax_regime, fy_start, address, phone, email)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO companies (
+        name, gstin, state_code, state_name, tax_regime, fy_start, address, phone, email,
+        registration_type, annual_turnover, einvoice_enabled, einvoice_mode, eway_enabled, eway_threshold,
+        composition_rate, tds_enabled, tcs_enabled, reverse_charge_enabled, cess_enabled,
+        stop_negative_stock, audit_logging_enabled
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       name,
-      (gstin || '').toUpperCase(),
+      cleanGstin,
       state_code,
       state_name || stateObj?.name || 'Karnataka',
-      tax_regime || 'regular',
+      comp.tax_regime,
       fy_start || '2026-04-01',
       address || '',
       phone || '',
       email || '',
+      comp.registration_type,
+      comp.annual_turnover,
+      comp.einvoice_enabled,
+      comp.einvoice_mode,
+      comp.eway_enabled,
+      comp.eway_threshold,
+      comp.composition_rate,
+      comp.tds_enabled,
+      comp.tcs_enabled,
+      comp.reverse_charge_enabled,
+      comp.cess_enabled,
+      comp.stop_negative_stock,
+      comp.audit_logging_enabled,
     );
   const id = Number(result.lastInsertRowid);
-  logAudit(id, 'CREATE', 'company', id, `Created company ${name} (${gstin || 'Unregistered'})`);
+  logAudit(id, 'CREATE', 'company', id, `Created company ${name} (${cleanGstin || 'Unregistered'}, ${comp.registration_type})`);
   const created = db.prepare('SELECT * FROM companies WHERE id = ?').get(id);
   res.status(201).json(created);
 });
 
 app.put('/api/companies/:id', (req, res) => {
   const id = Number(req.params.id);
-  const { name, gstin, state_code, state_name, tax_regime, fy_start, books_locked_until, address, phone, email } = req.body;
-  const stateObj = INDIAN_STATES.find((s) => s.code === state_code);
+  const existing = db.prepare('SELECT * FROM companies WHERE id = ?').get(id) as unknown as Company | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Company not found' });
+    return;
+  }
+  const { name, gstin, state_code, state_name, fy_start, books_locked_until, address, phone, email } = req.body;
+  const comp = normalizeComplianceInput(req.body, existing);
+  if ('error' in comp) {
+    res.status(400).json({ error: comp.error });
+    return;
+  }
+  const nextStateCode = state_code ?? existing.state_code;
+  const stateObj = INDIAN_STATES.find((s) => s.code === nextStateCode);
+  const cleanGstin = comp.registration_type === 'unregistered'
+    ? ''
+    : String(gstin !== undefined ? gstin : existing.gstin || '').trim().toUpperCase();
+  const nextName = name ?? existing.name;
+
   db.prepare(
     `UPDATE companies
-     SET name = ?, gstin = ?, state_code = ?, state_name = ?, tax_regime = ?, fy_start = ?, books_locked_until = ?, address = ?, phone = ?, email = ?
+     SET name = ?, gstin = ?, state_code = ?, state_name = ?, tax_regime = ?, fy_start = ?, books_locked_until = ?,
+         address = ?, phone = ?, email = ?, registration_type = ?, annual_turnover = ?, einvoice_enabled = ?,
+         einvoice_mode = ?, eway_enabled = ?, eway_threshold = ?, composition_rate = ?, tds_enabled = ?,
+         tcs_enabled = ?, reverse_charge_enabled = ?, cess_enabled = ?, stop_negative_stock = ?, audit_logging_enabled = ?
      WHERE id = ?`,
   ).run(
-    name,
-    (gstin || '').toUpperCase(),
-    state_code,
-    state_name || stateObj?.name || 'Karnataka',
-    tax_regime || 'regular',
-    fy_start || '2026-04-01',
-    books_locked_until || '',
-    address || '',
-    phone || '',
-    email || '',
+    nextName,
+    cleanGstin,
+    nextStateCode,
+    state_name ?? stateObj?.name ?? existing.state_name ?? 'Karnataka',
+    comp.tax_regime,
+    fy_start ?? existing.fy_start ?? '2026-04-01',
+    books_locked_until !== undefined ? (books_locked_until || '') : (existing.books_locked_until || ''),
+    address !== undefined ? (address || '') : (existing.address || ''),
+    phone !== undefined ? (phone || '') : (existing.phone || ''),
+    email !== undefined ? (email || '') : (existing.email || ''),
+    comp.registration_type,
+    comp.annual_turnover,
+    comp.einvoice_enabled,
+    comp.einvoice_mode,
+    comp.eway_enabled,
+    comp.eway_threshold,
+    comp.composition_rate,
+    comp.tds_enabled,
+    comp.tcs_enabled,
+    comp.reverse_charge_enabled,
+    comp.cess_enabled,
+    comp.stop_negative_stock,
+    comp.audit_logging_enabled,
     id,
   );
-  logAudit(id, 'UPDATE', 'company', id, `Updated company settings for ${name}`);
+  logAudit(id, 'UPDATE', 'company', id, `Updated company settings for ${nextName}`);
   res.json(db.prepare('SELECT * FROM companies WHERE id = ?').get(id));
 });
 
@@ -313,12 +421,35 @@ app.post('/api/invoices', (req, res) => {
     }
   }
 
+  // Backend negative stock enforcement when stop_negative_stock is ON (default ON)
+  if ((status || 'posted') !== 'draft' && (doc_type === 'sale' || doc_type === 'debit_note') && company.stop_negative_stock !== 0) {
+    const qtyByItem = new Map<number, { name: string; reqQty: number }>();
+    for (const l of items) {
+      if (l.item_id) {
+        const cur = qtyByItem.get(l.item_id) || { name: l.item_name, reqQty: 0 };
+        cur.reqQty += l.qty;
+        qtyByItem.set(l.item_id, cur);
+      }
+    }
+    for (const [itemId, info] of qtyByItem.entries()) {
+      const dbItem = db.prepare('SELECT id, name, stock_qty FROM items WHERE id = ? AND company_id = ?').get(itemId, company_id) as { id: number; name: string; stock_qty: number } | undefined;
+      if (dbItem && dbItem.stock_qty - info.reqQty < 0) {
+        res.status(400).json({
+          error: `Insufficient stock for "${dbItem.name}". Available: ${dbItem.stock_qty}, Requested: ${info.reqQty}.`,
+        });
+        return;
+      }
+    }
+  }
+
+  const regType = getCompanyRegistrationType(company);
   const calc = computeInvoiceTax(
     company.state_code,
     place_of_supply || company.state_code,
-    company.tax_regime,
+    regType,
     doc_type,
     items,
+    { cessEnabled: company.cess_enabled !== 0 && company.cess_enabled !== false },
   );
 
   const addCharges = Math.max(0, Number(req.body.additional_charges || 0));
@@ -414,13 +545,28 @@ app.patch('/api/invoices/:id/status', (req, res) => {
     res.status(403).json({ error: lockErr });
     return;
   }
+  if (inv.irn && status !== 'paid' && status !== inv.status) {
+    res.status(409).json({ error: 'Invoice is locked after IRN is saved and cannot be changed to draft or cancelled. Issue a Credit Note instead.' });
+    return;
+  }
 
+  const company = db.prepare('SELECT * FROM companies WHERE id = ?').get(inv.company_id) as unknown as Company | undefined;
   const wasActive = inv.status !== 'draft' && inv.status !== 'cancelled';
   const willBeActive = status !== 'draft' && status !== 'cancelled';
   if (wasActive !== willBeActive) {
-    const lines = db.prepare('SELECT item_id, qty FROM invoice_items WHERE invoice_id = ?').all(id) as Array<{ item_id: number | null; qty: number }>;
+    const lines = db.prepare('SELECT item_id, item_name, qty FROM invoice_items WHERE invoice_id = ?').all(id) as Array<{ item_id: number | null; item_name: string; qty: number }>;
     const sign = inv.doc_type === 'sale' || inv.doc_type === 'debit_note' ? -1 : 1;
     const multiplier = willBeActive ? sign : -sign;
+    if (multiplier < 0 && company && company.stop_negative_stock !== 0) {
+      for (const l of lines) {
+        if (!l.item_id) continue;
+        const dbItem = db.prepare('SELECT name, stock_qty FROM items WHERE id = ? AND company_id = ?').get(l.item_id, inv.company_id) as { name: string; stock_qty: number } | undefined;
+        if (dbItem && dbItem.stock_qty + multiplier * l.qty < 0) {
+          res.status(400).json({ error: `Insufficient stock for "${dbItem.name}". Available: ${dbItem.stock_qty}, Requested: ${l.qty}.` });
+          return;
+        }
+      }
+    }
     const upd = db.prepare('UPDATE items SET stock_qty = MAX(0, stock_qty + ?) WHERE id = ?');
     for (const l of lines) {
       if (l.item_id) upd.run(multiplier * l.qty, l.item_id);
@@ -432,31 +578,114 @@ app.patch('/api/invoices/:id/status', (req, res) => {
   res.json(db.prepare('SELECT * FROM invoices WHERE id = ?').get(id));
 });
 
-app.post('/api/invoices/:id/einvoice', (req, res) => {
+// E-Invoice JSON export (official IRP schema v1.1 — no GSP, no fake IRN)
+app.get('/api/invoices/:id/einvoice-json', (req, res) => {
   const id = Number(req.params.id);
-  const inv = db.prepare('SELECT * FROM invoices WHERE id = ?').get(id) as Invoice | undefined;
+  const inv = db.prepare('SELECT * FROM invoices WHERE id = ?').get(id) as unknown as Invoice | undefined;
   if (!inv) {
     res.status(404).json({ error: 'Invoice not found' });
     return;
   }
   const company = db.prepare('SELECT * FROM companies WHERE id = ?').get(inv.company_id) as unknown as Company;
-  const { irn, ackNo } = generateDeterministicIrn(company.gstin || 'UNREG', inv.invoice_no, company.fy_start.slice(0, 4));
-  db.prepare('UPDATE invoices SET irn = ?, ack_no = ? WHERE id = ?').run(irn, ackNo, id);
-  logAudit(inv.company_id, 'EINVOICE', 'invoice', id, `Generated E-Invoice IRN for ${inv.invoice_no} (Ack ${ackNo})`);
-  res.json({ irn, ack_no: ackNo });
+  const party = db.prepare('SELECT * FROM parties WHERE id = ?').get(inv.party_id) as unknown as Party | undefined;
+  const items = db.prepare('SELECT * FROM invoice_items WHERE invoice_id = ?').all(id) as unknown as InvoiceItem[];
+
+  const eligibility = canGenerateEInvoice(company, inv, party);
+  if (!eligibility.ok) {
+    res.status(eligibility.status).json({ error: eligibility.error, errors: [eligibility.error] });
+    return;
+  }
+  const built = buildEInvoiceJson(company, inv, party, items);
+  if (!built.ok || !built.json) {
+    res.status(400).json({ error: built.errors[0] || 'E-Invoice validation failed', errors: built.errors });
+    return;
+  }
+  const safeNo = inv.invoice_no.replace(/[^a-zA-Z0-9_-]+/g, '_');
+  if (req.query.download === '1') {
+    res.setHeader('Content-Disposition', `attachment; filename="einvoice-${safeNo}.json"`);
+  }
+  res.json({ filename: `einvoice-${safeNo}.json`, einvoice_json: built.json });
 });
 
-app.post('/api/invoices/:id/ewaybill', (req, res) => {
+// Manual IRN entry (locks invoice once saved)
+app.post('/api/invoices/:id/einvoice-manual', (req, res) => {
   const id = Number(req.params.id);
-  const inv = db.prepare('SELECT * FROM invoices WHERE id = ?').get(id) as Invoice | undefined;
+  const inv = db.prepare('SELECT * FROM invoices WHERE id = ?').get(id) as unknown as Invoice | undefined;
   if (!inv) {
     res.status(404).json({ error: 'Invoice not found' });
     return;
   }
-  const ewb = generateEwayBillNo(id);
-  db.prepare('UPDATE invoices SET eway_bill_no = ? WHERE id = ?').run(ewb, id);
-  logAudit(inv.company_id, 'EWAYBILL', 'invoice', id, `Generated E-Way Bill ${ewb} for ${inv.invoice_no}`);
-  res.json({ eway_bill_no: ewb });
+  const company = db.prepare('SELECT * FROM companies WHERE id = ?').get(inv.company_id) as unknown as Company;
+  const party = db.prepare('SELECT * FROM parties WHERE id = ?').get(inv.party_id) as unknown as Party | undefined;
+
+  if (!isEinvoiceEnabled(company)) {
+    res.status(403).json({ error: 'E-Invoicing is disabled in Company Compliance settings.' });
+    return;
+  }
+  const eligibility = canGenerateEInvoice(company, inv, party);
+  if (!eligibility.ok) {
+    res.status(eligibility.status).json({ error: eligibility.error });
+    return;
+  }
+  if (inv.irn) {
+    res.status(409).json({ error: 'IRN is already saved for this invoice and cannot be overwritten. Invoice is locked.' });
+    return;
+  }
+  const { irn, ack_no, ack_date, signed_qr } = req.body as {
+    irn?: string;
+    ack_no?: string;
+    ack_date?: string;
+    signed_qr?: string;
+  };
+  const cleanIrn = String(irn || '').trim();
+  const cleanAckNo = String(ack_no || '').trim();
+  const cleanAckDate = String(ack_date || '').trim();
+  const cleanQr = String(signed_qr || '').trim();
+  if (!cleanIrn || cleanIrn.length < 10) {
+    res.status(400).json({ error: 'Please enter a valid IRN from the IRP portal.' });
+    return;
+  }
+  if (!cleanAckNo) {
+    res.status(400).json({ error: 'Acknowledgement No (Ack No) is required.' });
+    return;
+  }
+  db.prepare('UPDATE invoices SET irn = ?, ack_no = ?, ack_date = ?, signed_qr = ? WHERE id = ?').run(
+    cleanIrn,
+    cleanAckNo,
+    cleanAckDate || new Date().toISOString().slice(0, 10),
+    cleanQr,
+    id,
+  );
+  logAudit(inv.company_id, 'EINVOICE', 'invoice', id, `Saved manual IRN for ${inv.invoice_no} (Ack ${cleanAckNo})`);
+  res.json(db.prepare('SELECT * FROM invoices WHERE id = ?').get(id));
+});
+
+// Manual E-Way Bill entry (no fake EWB generation)
+app.post('/api/invoices/:id/ewaybill-manual', (req, res) => {
+  const id = Number(req.params.id);
+  const inv = db.prepare('SELECT * FROM invoices WHERE id = ?').get(id) as unknown as Invoice | undefined;
+  if (!inv) {
+    res.status(404).json({ error: 'Invoice not found' });
+    return;
+  }
+  const company = db.prepare('SELECT * FROM companies WHERE id = ?').get(inv.company_id) as unknown as Company;
+  if (!isEwayEnabled(company)) {
+    res.status(403).json({ error: 'E-Way Bill is disabled in Company Compliance settings.' });
+    return;
+  }
+  const { eway_bill_no, eway_valid_until } = req.body as {
+    eway_bill_no?: string;
+    eway_valid_until?: string;
+  };
+  const cleanEwb = String(eway_bill_no || '').trim();
+  const cleanValid = String(eway_valid_until || '').trim();
+  if (!cleanEwb || cleanEwb.length < 6) {
+    res.status(400).json({ error: 'Please enter a valid E-Way Bill number from the portal.' });
+    return;
+  }
+  db.prepare('UPDATE invoices SET eway_bill_no = ?, eway_valid_until = ? WHERE id = ?').run(cleanEwb, cleanValid, id);
+  logAudit(inv.company_id, 'EWAYBILL', 'invoice', id, `Saved manual E-Way Bill ${cleanEwb} for ${inv.invoice_no}`);
+  res.json(db.prepare('SELECT * FROM invoices WHERE id = ?').get(id));
 });
 
 app.post('/api/invoices/:id/convert-return', (req, res) => {
@@ -790,7 +1019,7 @@ app.post('/api/estimates', (req, res) => {
     res.status(400).json({ error: 'Valid company and at least one item required' });
     return;
   }
-  const calc = computeInvoiceTax(company.state_code, place_of_supply || company.state_code, company.tax_regime, 'sale', items);
+  const calc = computeInvoiceTax(company.state_code, place_of_supply || company.state_code, getCompanyRegistrationType(company), 'sale', items, { cessEnabled: company.cess_enabled !== 0 && company.cess_enabled !== false });
   const taxTotal = calc.cgst_total + calc.sgst_total + calc.igst_total + calc.cess_total;
   const estRes = db
     .prepare(

@@ -94,4 +94,31 @@ BULK-001,2026-12-10,sale,Demo Buyer,27AABCS8765M1Z9,,Thermal Printer,8443,2,5000
     assert.ok(highProf.newRegime.interest234B > 0);
     assert.ok(highProf.newRegime.interest234C > 0);
   });
+
+  it('omits B2B IRN warning when einvoice_enabled is OFF and respects eway_enabled/threshold', () => {
+    const b2bInv = {
+      id: 2, company_id: 1, invoice_no: 'INV-B2B', doc_type: 'sale', invoice_date: '2026-12-10',
+      party_id: 1, place_of_supply: '29', is_interstate: 0, subtotal: 40000,
+      cgst_total: 3600, sgst_total: 3600, igst_total: 0, cess_total: 0,
+      round_off: 0, grand_total: 47200, status: 'posted', irn: null, ack_no: null, eway_bill_no: null, notes: '', created_at: '',
+      party: { id: 1, name: 'Buyer', gst_treatment: 'registered', gstin: '29AABCS8765M1Z9' } as Party,
+      items: [{ id: 1, invoice_id: 2, item_name: 'POS', hsn_sac: '8443', qty: 1, rate: 40000, discount_pct: 0, taxable_value: 40000, gst_rate: 18, cgst: 3600, sgst: 3600, igst: 0, cess: 0, line_total: 47200 }] as InvoiceItem[],
+    } as Invoice & { party?: Party; items: InvoiceItem[] };
+
+    const compOff = { id: 1, name: 'Off Co', gstin: '29AABCA0000A1Z5', state_code: '29', tax_regime: 'regular', registration_type: 'regular', einvoice_enabled: 0, eway_enabled: 0, eway_threshold: 30000 } as Company;
+    const resOff = runGstScrutiny(compOff, [b2bInv]);
+    assert.equal(resOff.checks.some((c) => c.code === 'B2B_IRN'), false);
+    assert.equal(resOff.checks.some((c) => c.code === 'EWB_REQ'), false);
+    assert.match(answerTaxQuestion('e-invoice status', compOff, resOff, 0, 0), /disabled/i);
+
+    const compOn = { ...compOff, einvoice_enabled: 1, eway_enabled: 1, eway_threshold: 30000 } as Company;
+    const resOn = runGstScrutiny(compOn, [b2bInv]);
+    assert.ok(resOn.checks.some((c) => c.code === 'B2B_IRN' && c.severity === 'warn'));
+    assert.ok(resOn.checks.some((c) => c.code === 'EWB_REQ' && c.severity === 'warn'));
+
+    const unreg = { id: 2, name: 'Unreg Co', gstin: '', state_code: '29', tax_regime: 'regular', registration_type: 'unregistered', einvoice_enabled: 1 } as Company;
+    const resUnreg = runGstScrutiny(unreg, [b2bInv]);
+    assert.equal(resUnreg.checks.some((c) => c.code === 'B2B_IRN'), false);
+    assert.ok(resUnreg.checks.some((c) => c.code === 'COMP_GSTIN' && c.severity === 'pass'));
+  });
 });
