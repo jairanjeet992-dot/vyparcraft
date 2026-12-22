@@ -220,21 +220,21 @@ export function buildSampleReconData(period: string, companyGstin = '29AAAPL1234
 
   const portal2BDocs: ReconDoc[] = [
     // 1. Clean exact match (invoice format differs: slashes + leading zero + FY suffix)
-    makeDoc({ source: 'gstr2b', source_file: 'sample-2b.json', supplier_gstin: acme, supplier_name: 'Acme Traders', recipient_gstin: companyGstin, invoice_no: 'INV/2026-27/001', invoice_date: `${ym}-05`, taxable_value: 10000, cgst: 900, sgst: 900 }),
+    makeDoc({ source: 'gstr2b', source_file: 'sample-2b.json', supplier_gstin: acme, supplier_name: 'Acme Traders', recipient_gstin: companyGstin, invoice_no: 'INV/2026-27/001', invoice_date: `${ym}-05`, taxable_value: 10000, cgst: 900, sgst: 900, ims_action_in_file: 'accept' }),
     // 2. Minor diff (₹4 rounding within ₹10 tolerance)
-    makeDoc({ source: 'gstr2b', source_file: 'sample-2b.json', supplier_gstin: acme, supplier_name: 'Acme Traders', recipient_gstin: companyGstin, invoice_no: 'INV-002', invoice_date: `${ym}-06`, taxable_value: 5000, cgst: 450, sgst: 450 }),
+    makeDoc({ source: 'gstr2b', source_file: 'sample-2b.json', supplier_gstin: acme, supplier_name: 'Acme Traders', recipient_gstin: companyGstin, invoice_no: 'INV-002', invoice_date: `${ym}-06`, taxable_value: 5000, cgst: 450, sgst: 450, ims_action_in_file: 'pending' }),
     // 3. Amount difference (beyond tolerance)
-    makeDoc({ source: 'gstr2b', source_file: 'sample-2b.json', supplier_gstin: sharma, supplier_name: 'Sharma Enterprises', recipient_gstin: companyGstin, invoice_no: 'SE-77', invoice_date: `${ym}-08`, taxable_value: 25000, igst: 4500 }),
+    makeDoc({ source: 'gstr2b', source_file: 'sample-2b.json', supplier_gstin: sharma, supplier_name: 'Sharma Enterprises', recipient_gstin: companyGstin, invoice_no: 'SE-77', invoice_date: `${ym}-08`, taxable_value: 25000, igst: 4500, ims_action_in_file: 'accept' }),
     // 4. Tax-head mismatch (IGST vs CGST+SGST)
-    makeDoc({ source: 'gstr2b', source_file: 'sample-2b.json', supplier_gstin: metro, supplier_name: 'Metro Logistics', recipient_gstin: companyGstin, invoice_no: 'ML-401', invoice_date: `${ym}-10`, taxable_value: 12000, igst: 2160 }),
+    makeDoc({ source: 'gstr2b', source_file: 'sample-2b.json', supplier_gstin: metro, supplier_name: 'Metro Logistics', recipient_gstin: companyGstin, invoice_no: 'ML-401', invoice_date: `${ym}-10`, taxable_value: 12000, igst: 2160, ims_action_in_file: 'pending' }),
     // 5. Missing in PR (books)
-    makeDoc({ source: 'gstr2b', source_file: 'sample-2b.json', supplier_gstin: sharma, supplier_name: 'Sharma Enterprises', recipient_gstin: companyGstin, invoice_no: 'SE-88', invoice_date: `${ym}-12`, taxable_value: 18000, igst: 3240 }),
+    makeDoc({ source: 'gstr2b', source_file: 'sample-2b.json', supplier_gstin: sharma, supplier_name: 'Sharma Enterprises', recipient_gstin: companyGstin, invoice_no: 'SE-88', invoice_date: `${ym}-12`, taxable_value: 18000, igst: 3240, ims_action_in_file: 'pending' }),
     // 6. Suggested match (typo: K-1005 vs K-1006)
     makeDoc({ source: 'gstr2b', source_file: 'sample-2b.json', supplier_gstin: kiran, supplier_name: 'Kiran Hardware', recipient_gstin: companyGstin, invoice_no: 'K-1005', invoice_date: `${ym}-14`, taxable_value: 8000, cgst: 720, sgst: 720 }),
     // 7. Credit note matched
-    makeDoc({ source: 'gstr2b', source_file: 'sample-2b.json', doc_type: 'credit_note', supplier_gstin: acme, supplier_name: 'Acme Traders', recipient_gstin: companyGstin, invoice_no: 'CN-11', invoice_date: `${ym}-15`, taxable_value: 2000, cgst: 180, sgst: 180 }),
+    makeDoc({ source: 'gstr2b', source_file: 'sample-2b.json', doc_type: 'credit_note', supplier_gstin: acme, supplier_name: 'Acme Traders', recipient_gstin: companyGstin, invoice_no: 'CN-11', invoice_date: `${ym}-15`, taxable_value: 2000, cgst: 180, sgst: 180, ims_action_in_file: 'accept' }),
     // 8. Wrong recipient GSTIN (not to be claimed!)
-    makeDoc({ source: 'gstr2b', source_file: 'sample-2b.json', supplier_gstin: metro, supplier_name: 'Metro Logistics', recipient_gstin: '27ZZZZZ9999Z1Z1', invoice_no: 'ML-999', invoice_date: `${ym}-16`, taxable_value: 6000, igst: 1080 }),
+    makeDoc({ source: 'gstr2b', source_file: 'sample-2b.json', supplier_gstin: metro, supplier_name: 'Metro Logistics', recipient_gstin: '27ZZZZZ9999Z1Z1', invoice_no: 'ML-999', invoice_date: `${ym}-16`, taxable_value: 6000, igst: 1080, ims_action_in_file: 'reject' }),
     // 9. PAN-level match (supplier filed from MH GSTIN, booked under KA GSTIN)
     makeDoc({ source: 'gstr2b', source_file: 'sample-2b.json', supplier_gstin: acmeMh, supplier_name: 'Acme Traders (MH)', recipient_gstin: companyGstin, invoice_no: 'MH-303', invoice_date: `${ym}-17`, taxable_value: 15000, igst: 2700 }),
     // 10. Duplicate in 2B

@@ -142,11 +142,28 @@ export function ReconDetailModal({
                 <span className="ml-1 font-bold text-blue-700">({row.match_score}% similarity)</span>
               )}
             </p>
-            {row.ims.action !== 'na' && (
-              <p>
-                <span className="font-semibold text-slate-900">IMS suggestion:</span>{' '}
-                <span className="capitalize font-semibold">{row.ims.action}</span> — {row.ims.reason}
-              </p>
+            {(row.portal?.ims_action_in_file || row.ims.action !== 'na') && (
+              <div className="space-y-0.5">
+                {row.portal?.ims_action_in_file && (
+                  <p>
+                    <span className="font-semibold text-slate-900">IMS action in file:</span>{' '}
+                    <span className="capitalize font-semibold">{row.portal.ims_action_in_file}</span>
+                  </p>
+                )}
+                {row.ims.action !== 'na' && (
+                  <p>
+                    <span className="font-semibold text-slate-900">IMS suggestion:</span>{' '}
+                    <span className="capitalize font-semibold">
+                      {row.ims.action === 'pending' ? 'Keep pending' : row.ims.action}
+                    </span>{' '}
+                    — {row.ims.reason}
+                    {row.portal?.ims_action_in_file && row.portal.ims_action_in_file !== row.ims.action && (
+                      <span className="ml-1.5 text-amber-700 font-semibold">(differs from portal file)</span>
+                    )}
+                  </p>
+                )}
+                <p className="text-[11px] text-slate-500">Suggestion only — nothing is changed automatically on the GST portal.</p>
+              </div>
             )}
             {row.date_diff_days !== 0 && (
               <p>

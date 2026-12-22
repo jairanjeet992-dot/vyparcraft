@@ -438,4 +438,94 @@ describe('matching tiers', () => {
     assert.equal(resNeg.summary.at_risk_tax, 180);
     assert.equal(resNeg.vendors[0].at_risk_tax, 180);
   });
+
+  it('negates credit notes in portal Excel/CSV without changing books rows', () => {
+    const csv = [
+      'Supplier GSTIN,Supplier Name,Document Type,Invoice No,Invoice Date,Taxable Value,CGST,SGST,IGST,Invoice Value',
+      `${SUP},Acme,Credit Note,CN-20,10-12-2026,1000,90,90,0,1180`,
+      `${SUP},Acme,Credit Note,CN-21,10-12-2026,-500,-45,-45,0,-590`,
+      `${SUP},Acme,Debit Note,DN-20,11-12-2026,300,0,0,54,354`,
+    ].join('\n');
+
+    // Portal (2A/2B) CSV import negates credit notes (no double-negative) and keeps debit notes positive
+    const portalParsed = parseReconFileText('2b.csv', csv, 'gstr2b');
+    assert.equal(portalParsed.docs[0].taxable_value, -1000);
+    assert.equal(portalParsed.docs[0].cgst, -90);
+    assert.equal(portalParsed.docs[0].sgst, -90);
+    assert.equal(portalParsed.docs[0].total_tax, -180);
+    assert.equal(portalParsed.docs[0].total_value, -1180);
+
+    assert.equal(portalParsed.docs[1].taxable_value, -500);
+    assert.equal(portalParsed.docs[1].total_tax, -90);
+    assert.equal(portalParsed.docs[1].total_value, -590);
+
+    assert.equal(portalParsed.docs[2].taxable_value, 300);
+    assert.equal(portalParsed.docs[2].igst, 54);
+    assert.equal(portalParsed.docs[2].total_value, 354);
+
+    // Books / Purchase Register side must stay unchanged
+    const booksParsed = parseReconFileText('pr.csv', csv, 'books');
+    assert.equal(booksParsed.docs[0].taxable_value, 1000);
+    assert.equal(booksParsed.docs[0].total_tax, 180);
+    assert.equal(booksParsed.docs[1].taxable_value, -500);
+    assert.equal(booksParsed.docs[1].total_tax, -90);
+    assert.equal(booksParsed.docs[2].taxable_value, 300);
+  });
+
+  it('parses IMS actions from JSON and CSV, suggests actions, and counts accept/reject/pending', () => {
+    const imsJson = {
+      data: {
+        gstin: '29AAAPL1234C1Z5',
+        docdata: {
+          ims: [
+            {
+              ctin: SUP,
+              trdnm: 'Acme',
+              inv: [
+                { inum: 'IMS-1', idt: '05-12-2026', txval: 1000, iamt: 180, val: 1180, ims_action: 'Accepted' },
+                { inum: 'IMS-2', idt: '06-12-2026', txval: 2000, iamt: 360, val: 2360, action: 'A' },
+                { inum: 'IMS-3', idt: '07-12-2026', txval: 1500, iamt: 270, val: 1770, ims_status: 'Kept Pending' },
+                { inum: 'IMS-3', idt: '07-12-2026', txval: 1500, iamt: 270, val: 1770, status: 'R' },
+              ],
+            },
+          ],
+        },
+      },
+    };
+    const jsonDocs = parsePortalJson(imsJson, 'ims.json');
+    assert.equal(jsonDocs[0].ims_action_in_file, 'accept');
+    assert.equal(jsonDocs[1].ims_action_in_file, 'accept');
+    assert.equal(jsonDocs[2].ims_action_in_file, 'pending');
+    assert.equal(jsonDocs[3].ims_action_in_file, 'reject');
+
+    // Also parse IMS action from CSV
+    const imsCsv = [
+      'Supplier GSTIN,Supplier Name,Invoice No,Invoice Date,Taxable Value,IGST,IMS Status',
+      `${SUP},Acme,IMS-CSV-1,08-12-2026,1000,180,Pending`,
+    ].join('\n');
+    const csvParsed = parseReconFileText('ims.csv', imsCsv, 'portal');
+    assert.equal(csvParsed.docs[0].ims_action_in_file, 'pending');
+
+    const bookDocs = [
+      books({ invoice_no: 'IMS-1', invoice_date: '2026-12-05', taxable_value: 1000, igst: 180 }),
+      books({ invoice_no: 'IMS-2', invoice_date: '2026-12-06', taxable_value: 1800, igst: 324 }),
+    ];
+    const res = reconcile(jsonDocs, bookDocs, { mode: 'IMS_vs_PR', company_gstin: '29AAAPL1234C1Z5' });
+    const r1 = res.rows.find((r) => r.portal?.invoice_no === 'IMS-1');
+    const r2 = res.rows.find((r) => r.portal?.invoice_no === 'IMS-2');
+    const r3 = res.rows.find((r) => r.portal?.invoice_no === 'IMS-3' && r.status === 'missing_in_books');
+    const rDup = res.rows.find((r) => r.status === 'duplicate');
+
+    assert.equal(r1?.ims.action, 'accept');
+    assert.equal(r1?.portal?.ims_action_in_file, 'accept');
+    assert.equal(r2?.ims.action, 'pending');
+    assert.match(r2?.ims.reason ?? '', /reject or keep pending/i);
+    assert.equal(r3?.ims.action, 'pending');
+    assert.match(r3?.ims.reason ?? '', /keep pending or reject/i);
+    assert.equal(rDup?.ims.action, 'reject');
+
+    assert.equal(res.summary.ims_accept, 1);
+    assert.equal(res.summary.ims_reject, 1);
+    assert.equal(res.summary.ims_pending, 2);
+  });
 });

@@ -108,6 +108,9 @@ export interface ReconSummary {
   cf_total: number;
   cf_resolved: number;
   cf_pending: number;
+  ims_accept: number;
+  ims_reject: number;
+  ims_pending: number;
 }
 
 export interface VendorSummary {
@@ -440,7 +443,7 @@ const HEADER_SYNONYMS: Record<ReconField, string[]> = {
   cess: ['cess amount', 'input cess', 'cess', 'csamt'],
   total_tax: ['total tax', 'tax amount', 'gst amount', 'total gst'],
   total_value: ['invoice value', 'total invoice value', 'document value', 'total value', 'bill amount', 'gross total', 'grand total', 'val', 'amount'],
-  ims_action: ['ims action', 'action taken', 'action', 'status'],
+  ims_action: ['ims action', 'ims status', 'action taken', 'recipient action', 'ims decision', 'action', 'status'],
 };
 
 function normHeader(h: string): string {
@@ -494,6 +497,18 @@ export function findHeaderRow(rows: string[][]): { index: number; mapping: Colum
   return { index: best.index, mapping: best.mapping };
 }
 
+/** Normalizes IMS action/status values from portal JSON, Excel, or CSV files. */
+export function normalizeImsAction(raw: unknown): 'accept' | 'reject' | 'pending' | undefined {
+  const s = String(raw ?? '').trim().toLowerCase();
+  if (!s) return undefined;
+  if (s === 'a' || s === 'acc' || s === 'accept' || s === 'accepted') return 'accept';
+  if (s === 'r' || s === 'rej' || s === 'reject' || s === 'rejected') return 'reject';
+  if (s === 'p' || s === 'pen' || s === 'pend' || s === 'pending' || s === 'kept pending' || s === 'keep pending') {
+    return 'pending';
+  }
+  return undefined;
+}
+
 export function rowsToDocs(
   rows: string[][],
   headerIndex: number,
@@ -506,6 +521,7 @@ export function rowsToDocs(
     const idx = mapping[field];
     return idx === undefined ? '' : String(row[idx] ?? '').trim();
   };
+  const isPortalSource = source !== 'books';
   for (let i = headerIndex + 1; i < rows.length; i++) {
     const row = rows[i];
     const invoiceNo = get(row, 'invoice_no');
@@ -513,24 +529,30 @@ export function rowsToDocs(
     if (!invoiceNo && !gstin) continue;
     if (/^(total|grand total|sub total)/i.test(invoiceNo)) continue;
     const docTypeText = get(row, 'doc_type');
+    const docType = docTypeText ? detectDocType(docTypeText) : detectDocType(invoiceNo);
+    const amountOf = (field: ReconField): number => {
+      const parsed = parseAmount(get(row, field));
+      return isPortalSource ? signedPortalAmount(parsed, docType) : parsed;
+    };
+    const rawIms = get(row, 'ims_action');
     docs.push(
       makeDoc({
         source,
         source_file: sourceFile,
-        doc_type: docTypeText ? detectDocType(docTypeText) : detectDocType(invoiceNo),
+        doc_type: docType,
         supplier_gstin: gstin,
         supplier_name: get(row, 'supplier_name'),
         recipient_gstin: get(row, 'recipient_gstin'),
         invoice_no: invoiceNo,
         invoice_date: get(row, 'invoice_date'),
-        taxable_value: parseAmount(get(row, 'taxable_value')),
-        cgst: parseAmount(get(row, 'cgst')),
-        sgst: parseAmount(get(row, 'sgst')),
-        igst: parseAmount(get(row, 'igst')),
-        cess: parseAmount(get(row, 'cess')),
-        total_tax: parseAmount(get(row, 'total_tax')),
-        total_value: parseAmount(get(row, 'total_value')),
-        ims_action_in_file: get(row, 'ims_action') || undefined,
+        taxable_value: amountOf('taxable_value'),
+        cgst: amountOf('cgst'),
+        sgst: amountOf('sgst'),
+        igst: amountOf('igst'),
+        cess: amountOf('cess'),
+        total_tax: amountOf('total_tax'),
+        total_value: amountOf('total_value'),
+        ims_action_in_file: isPortalSource ? normalizeImsAction(rawIms) : (rawIms || undefined),
       }),
     );
   }
@@ -559,6 +581,19 @@ function signedPortalAmount(value: number, docType: ReconDocType): number {
   return value === 0 ? 0 : -Math.abs(value);
 }
 
+function extractImsAction(obj: Record<string, unknown>): 'accept' | 'reject' | 'pending' | undefined {
+  return normalizeImsAction(
+    obj.ims_action ??
+      obj.imsAction ??
+      obj.ims_status ??
+      obj.imsStatus ??
+      obj.action ??
+      obj.actn ??
+      obj.rec_action ??
+      obj.status,
+  );
+}
+
 function portalInvToDoc(
   inv: PortalInv,
   ctin: string,
@@ -582,6 +617,7 @@ function portalInvToDoc(
     igst: signedPortalAmount(parseAmount(inv.iamt), docType),
     cess: signedPortalAmount(parseAmount(inv.csamt), docType),
     total_value: signedPortalAmount(parseAmount(inv.val), docType),
+    ims_action_in_file: extractImsAction(inv),
   });
 }
 
@@ -613,6 +649,7 @@ export function parsePortalJson(data: unknown, sourceFile: string): ReconDoc[] {
           cess: signedPortalAmount(parseAmount(item.cess ?? item.csamt), docType),
           total_tax: tax,
           total_value: signedPortalAmount(parseAmount(item.total_value ?? item.val), docType),
+          ims_action_in_file: extractImsAction(item),
         }),
       );
     }
@@ -789,20 +826,20 @@ function imsSuggestion(row: {
     case 'duplicate':
       return { action: 'reject', reason: 'Duplicate document on portal' };
     case 'tax_head_mismatch':
-      return { action: 'pending', reason: 'IGST vs CGST/SGST tax head differs — verify place of supply' };
+      return { action: 'pending', reason: 'IGST vs CGST/SGST tax head differs — keep pending and verify place of supply' };
     case 'date_mismatch':
-      return { action: 'pending', reason: `Invoice date differs by ${Math.abs(row.date_diff_days)} day(s) — verify` };
+      return { action: 'pending', reason: `Invoice date differs by ${Math.abs(row.date_diff_days)} day(s) — keep pending and verify` };
     case 'amount_mismatch':
       return {
         action: 'pending',
-        reason: `Amount differs from books by ₹${Math.abs(row.tax_diff).toFixed(2)} tax — verify before accepting`,
+        reason: `Amount differs from books by ₹${Math.abs(row.tax_diff).toFixed(2)} tax — reject or keep pending until amended`,
       };
     case 'missing_in_books':
-      return { action: 'pending', reason: 'Not in purchase register — confirm goods/services received' };
+      return { action: 'pending', reason: 'Not in purchase register — keep pending or reject if goods/services not received' };
     case 'suggested':
-      return { action: 'pending', reason: 'Close match in books needs confirmation' };
+      return { action: 'pending', reason: 'Close match in books needs confirmation — keep pending' };
     case 'only_in_one_source':
-      return { action: 'pending', reason: 'Present in only one source — verify supplier filing' };
+      return { action: 'pending', reason: 'Present in only one source — keep pending and verify supplier filing' };
     default:
       return { action: 'pending', reason: 'Review manually' };
   }
@@ -889,6 +926,9 @@ export function summarizeRecon(
     cf_total: cfRows.length,
     cf_resolved: cfResolved,
     cf_pending: cfRows.length - cfResolved,
+    ims_accept: rows.filter((r) => r.ims.action === 'accept').length,
+    ims_reject: rows.filter((r) => r.ims.action === 'reject').length,
+    ims_pending: rows.filter((r) => r.ims.action === 'pending').length,
   };
 
   const vendorMap = new Map<string, VendorSummary>();

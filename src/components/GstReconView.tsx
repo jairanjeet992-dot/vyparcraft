@@ -86,6 +86,7 @@ export function GstReconView({
   const [itcFilter, setItcFilter] = useState<string>('ALL');
   const [docTypeFilter, setDocTypeFilter] = useState<string>('ALL');
   const [cfFilter, setCfFilter] = useState<'ALL' | 'resolved' | 'still_pending'>('ALL');
+  const [imsFilter, setImsFilter] = useState<'ALL' | 'accept' | 'reject' | 'pending'>('ALL');
   const [sortBy, setSortBy] = useState<'default' | 'biggest_diff' | 'date_desc' | 'date_asc'>('default');
   const [search, setSearch] = useState('');
   const [selectedRowId, setSelectedRowId] = useState<string | null>(null);
@@ -395,6 +396,7 @@ export function GstReconView({
       setItcFilter('ALL');
       setDocTypeFilter('ALL');
       setCfFilter('ALL');
+      setImsFilter('ALL');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Reconciliation failed');
     } finally {
@@ -424,6 +426,7 @@ export function GstReconView({
       if (itcFilter !== 'ALL' && r.itc_availability !== itcFilter) return false;
       if (docTypeFilter !== 'ALL' && (doc?.doc_type || 'invoice') !== docTypeFilter) return false;
       if (cfFilter !== 'ALL' && r.carry_forward_status !== cfFilter) return false;
+      if (imsFilter !== 'ALL' && r.ims.action !== imsFilter) return false;
       if (search.trim()) {
         const hay = `${doc?.invoice_no} ${doc?.supplier_name} ${doc?.supplier_gstin} ${r.books?.invoice_no ?? ''} ${r.gstr2a?.invoice_no ?? ''} ${r.reason}`.toLowerCase();
         if (!hay.includes(search.toLowerCase())) return false;
@@ -441,13 +444,13 @@ export function GstReconView({
       });
     }
     return filtered;
-  }, [result, statusFilter, vendorFilter, itcFilter, docTypeFilter, cfFilter, search, sortBy]);
+  }, [result, statusFilter, vendorFilter, itcFilter, docTypeFilter, cfFilter, imsFilter, search, sortBy]);
 
   const exportRowsCsv = (rows: ReconRow[], filename: string) => {
     const header = [
       'Status', 'Supplier', 'Supplier GSTIN', 'Doc Type', 'Portal Invoice', 'Portal Date', 'Portal Taxable', 'Portal Tax',
       'Book Invoice', 'Book Date', 'Book Taxable', 'Book Tax', 'Tax Diff', 'Date Diff (days)', 'ITC Availability',
-      'Match', 'Score', 'IMS Suggestion', 'Carry Forward', 'Age (months)', 'Reason', 'Checks',
+      'Match', 'Score', 'IMS Action (File)', 'IMS Suggestion', 'Carry Forward', 'Age (months)', 'Reason', 'Checks',
     ].map(csvCell);
     const body = rows.map((r) => {
       const p = r.portal ?? r.gstr2b ?? r.gstr2a;
@@ -458,7 +461,7 @@ export function GstReconView({
         p?.invoice_no ?? '', p?.invoice_date ?? '', p?.taxable_value ?? '', p?.total_tax ?? '',
         b?.invoice_no ?? '', b?.invoice_date ?? '', b?.taxable_value ?? '', b?.total_tax ?? '',
         r.tax_diff, r.date_diff_days, ITC_LABEL[r.itc_availability],
-        r.match_type, r.match_score, r.ims.action,
+        r.match_type, r.match_score, p?.ims_action_in_file ?? '', r.ims.action,
         r.is_carry_forward ? (r.carry_forward_status === 'resolved' ? 'Resolved' : 'Pending') : '',
         r.age_months, r.reason, r.checks.join('; '),
       ].map(csvCell);
@@ -932,6 +935,48 @@ export function GstReconView({
             </div>
           )}
 
+          {(mode === 'IMS_vs_PR' || result.rows.some((r) => Boolean(r.portal?.ims_action_in_file))) && (
+            <div className="bg-blue-50 border border-blue-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center gap-2.5 text-xs">
+              <span className="font-semibold text-blue-900">IMS Suggested Actions:</span>
+              <button
+                type="button"
+                onClick={() => setImsFilter(imsFilter === 'accept' ? 'ALL' : 'accept')}
+                className={`px-2.5 py-1 rounded-full font-semibold cursor-pointer border ${
+                  imsFilter === 'accept'
+                    ? 'bg-emerald-700 text-white border-emerald-700'
+                    : 'bg-emerald-100 text-emerald-800 border-emerald-200 hover:bg-emerald-200'
+                }`}
+              >
+                Accept: {summary.ims_accept ?? 0}
+              </button>
+              <button
+                type="button"
+                onClick={() => setImsFilter(imsFilter === 'reject' ? 'ALL' : 'reject')}
+                className={`px-2.5 py-1 rounded-full font-semibold cursor-pointer border ${
+                  imsFilter === 'reject'
+                    ? 'bg-rose-700 text-white border-rose-700'
+                    : 'bg-rose-100 text-rose-800 border-rose-200 hover:bg-rose-200'
+                }`}
+              >
+                Reject: {summary.ims_reject ?? 0}
+              </button>
+              <button
+                type="button"
+                onClick={() => setImsFilter(imsFilter === 'pending' ? 'ALL' : 'pending')}
+                className={`px-2.5 py-1 rounded-full font-semibold cursor-pointer border ${
+                  imsFilter === 'pending'
+                    ? 'bg-amber-600 text-white border-amber-600'
+                    : 'bg-amber-100 text-amber-800 border-amber-200 hover:bg-amber-200'
+                }`}
+              >
+                Keep pending: {summary.ims_pending ?? 0}
+              </button>
+              <span className="text-[11px] text-blue-800 ml-auto">
+                Suggestion only — nothing is changed automatically on the GST portal.
+              </span>
+            </div>
+          )}
+
           {/* 5. Review Filters, Exports & Save */}
           <div className="no-print bg-white rounded-xl border border-slate-200 p-4 flex flex-wrap items-center gap-2 text-xs">
             <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white">
@@ -954,6 +999,12 @@ export function GstReconView({
               <option value="claimable">Claimable</option>
               <option value="hold">On hold / Review</option>
               <option value="not_to_claim">Do not claim</option>
+            </select>
+            <select value={imsFilter} onChange={(e) => setImsFilter(e.target.value as typeof imsFilter)} className="border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white">
+              <option value="ALL">All IMS</option>
+              <option value="accept">IMS: Accept</option>
+              <option value="reject">IMS: Reject</option>
+              <option value="pending">IMS: Keep pending</option>
             </select>
             <select value={docTypeFilter} onChange={(e) => setDocTypeFilter(e.target.value)} className="border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white">
               <option value="ALL">All doc types</option>
@@ -1010,6 +1061,7 @@ export function GstReconView({
                   <th className="px-3 py-2.5 text-right">{is2A2B ? '2B Tax' : 'PR Taxable / Tax'}</th>
                   <th className="px-3 py-2.5 text-right">Tax Diff</th>
                   <th className="px-3 py-2.5">ITC</th>
+                  <th className="px-3 py-2.5">IMS (File / Suggest)</th>
                   <th className="px-3 py-2.5">Reason</th>
                   <th className="px-3 py-2.5 no-print">Action</th>
                 </tr>
@@ -1074,6 +1126,32 @@ export function GstReconView({
                           {ITC_LABEL[r.itc_availability]}
                         </span>
                       </td>
+                      <td className="px-3 py-2.5 space-y-1">
+                        {r.portal?.ims_action_in_file && (
+                          <div className="text-[10px] text-slate-600 whitespace-nowrap">
+                            File: <span className="font-semibold capitalize">{r.portal.ims_action_in_file}</span>
+                          </div>
+                        )}
+                        {r.ims.action !== 'na' ? (
+                          <span
+                            title={r.ims.reason}
+                            className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-semibold whitespace-nowrap ${
+                              r.ims.action === 'accept'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : r.ims.action === 'reject'
+                                  ? 'bg-rose-100 text-rose-800'
+                                  : 'bg-amber-100 text-amber-800'
+                            }`}
+                          >
+                            {r.ims.action === 'pending' ? 'Keep pending' : r.ims.action === 'accept' ? 'Accept' : 'Reject'}
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">—</span>
+                        )}
+                        {r.portal?.ims_action_in_file && r.ims.action !== 'na' && r.portal.ims_action_in_file !== r.ims.action && (
+                          <div className="text-[10px] font-semibold text-amber-700 whitespace-nowrap">Differs</div>
+                        )}
+                      </td>
                       <td className="px-3 py-2.5 text-slate-600 max-w-60">
                         {r.reason}
                         {r.match_score > 0 && r.status === 'suggested' && (
@@ -1108,7 +1186,7 @@ export function GstReconView({
                 })}
                 {visibleRows.length === 0 && (
                   <tr>
-                    <td colSpan={10} className="px-4 py-8 text-center text-slate-400">
+                    <td colSpan={11} className="px-4 py-8 text-center text-slate-400">
                       No documents match the current filters.
                     </td>
                   </tr>

@@ -50,10 +50,10 @@ export const DOC_HEADER = [
   'Portal Invoice', 'Portal Date', 'Portal Taxable', 'Portal CGST', 'Portal SGST', 'Portal IGST', 'Portal Tax', 'Portal Total',
   'Book Invoice', 'Book Date', 'Book Taxable', 'Book CGST', 'Book SGST', 'Book IGST', 'Book Tax', 'Book Total',
   'Taxable Diff', 'Tax Diff', 'Date Diff (days)', 'Tax-Head Diff', 'ITC Availability',
-  'Match Type', 'Score', 'IMS Suggestion', 'IMS Reason', 'Carry Forward', 'Age (months)', 'Reason', 'Checks',
+  'Match Type', 'Score', 'IMS Action (File)', 'IMS Suggestion', 'IMS Reason', 'Carry Forward', 'Age (months)', 'Reason', 'Checks',
 ];
 
-const DOC_WIDTHS = [20, 26, 17, 13, 16, 12, 14, 11, 11, 11, 12, 14, 16, 12, 14, 11, 11, 11, 12, 14, 13, 12, 12, 12, 15, 11, 8, 14, 30, 14, 11, 34, 30];
+const DOC_WIDTHS = [20, 26, 17, 13, 16, 12, 14, 11, 11, 11, 12, 14, 16, 12, 14, 11, 11, 11, 12, 14, 13, 12, 12, 12, 15, 11, 8, 16, 14, 34, 14, 11, 34, 30];
 
 export function docRow(row: ReconRow, manual: ManualOverrides = {}): XlsxRow {
   const p = row.portal ?? row.gstr2b ?? row.gstr2a;
@@ -77,6 +77,7 @@ export function docRow(row: ReconRow, manual: ManualOverrides = {}): XlsxRow {
     row.itc_availability ?? 'hold',
     row.match_type,
     row.match_score || null,
+    p?.ims_action_in_file ?? '',
     row.ims.action === 'na' ? '' : row.ims.action,
     row.ims.reason,
     row.is_carry_forward ? (row.carry_forward_status === 'resolved' ? 'Resolved' : 'Pending') : '',
@@ -121,6 +122,9 @@ function summarySheet(result: ReconResult, meta: ReconExportMeta, manual: Manual
     ['ITC not to claim', money(s.not_to_claim_tax ?? 0)],
     ['Carry-forward resolved', s.cf_resolved ?? 0],
     ['Carry-forward still pending', s.cf_pending ?? 0],
+    ['IMS suggested — Accept', s.ims_accept ?? 0],
+    ['IMS suggested — Reject', s.ims_reject ?? 0],
+    ['IMS suggested — Keep pending', s.ims_pending ?? 0],
   ];
   return { name: 'Summary', rows, columnWidths: [44, 22], headerRow: false, autoFilter: false };
 }
