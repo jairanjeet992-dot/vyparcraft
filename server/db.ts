@@ -575,9 +575,15 @@ export function logAudit(
   ).run(companyId, action, entityType, entityId, summary);
 }
 
-export function seedIfEmpty() {
-  const row = db.prepare('SELECT COUNT(*) as cnt FROM companies').get() as { cnt: number };
-  if (row.cnt > 0) return;
+/**
+ * Demo data is NEVER created automatically. A fresh database stays empty so
+ * the app can show the first-run "Apni Company Banao" screen. This is only
+ * called when the user explicitly clicks "Demo data load karo" in Settings.
+ * Returns the demo company id (existing one if already loaded).
+ */
+export function seedDemoData(): number {
+  const existing = db.prepare("SELECT id FROM companies WHERE gstin = '29AABCA0000A1Z5'").get() as { id: number } | undefined;
+  if (existing) return existing.id;
 
   const compRes = db
     .prepare(
@@ -731,5 +737,6 @@ export function seedIfEmpty() {
     { item_id: i4, item_name: 'Thermal Paper Roll (Pack of 10)', hsn_sac: '4802', qty: 4, rate: 450, discount_pct: 0, gst_rate: 12, cess_rate: 0 },
   ]);
 
-  logAudit(companyId, 'SEED', 'company', companyId, 'Initialized Sample Traders Pvt Ltd with sample GST data');
+  logAudit(companyId, 'SEED', 'company', companyId, 'Demo data manually loaded from Settings (Sample Traders Pvt Ltd)');
+  return companyId;
 }

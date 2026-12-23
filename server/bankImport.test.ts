@@ -344,6 +344,13 @@ before(async () => {
   server = startServer(0, '127.0.0.1');
   await new Promise<void>((resolve) => server.once('listening', () => resolve()));
   baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`;
+  // Fresh DB has no auto demo company; create one explicitly for API tests.
+  const created = await fetch(baseUrl + '/companies', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'Bank Import Test Co', gstin: '23ABCDE1234F1Z5', state_code: '23', state_name: 'Madhya Pradesh', registration_type: 'regular', fy_start: '2026-04-01' }),
+  });
+  if (!created.ok) throw new Error('test company create failed: ' + created.status);
 });
 
 after(async () => {

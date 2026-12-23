@@ -32,7 +32,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test server/gstEngine.test.ts server/gstRecon.test.ts server/reconExport.test.ts server/caAutomation.test.ts server/ocrEngine.test.ts server/bankImport.test.ts server/billImport.test.ts server/tally.test.ts server/caPractice.test.ts server/smartChecks.test.ts server/accountantTools.e2e.test.ts server/e2e.test.ts server/tallyPush.test.ts server/billOcr.test.ts server/docCollection.test.ts",
+    "test": "node --experimental-strip-types --test server/gstEngine.test.ts server/gstRecon.test.ts server/reconExport.test.ts server/caAutomation.test.ts server/ocrEngine.test.ts server/bankImport.test.ts server/billImport.test.ts server/tally.test.ts server/caPractice.test.ts server/smartChecks.test.ts server/accountantTools.e2e.test.ts server/e2e.test.ts server/tallyPush.test.ts server/billOcr.test.ts server/docCollection.test.ts server/firstRun.test.ts",
     "build:server": "node scripts/build-server.mjs",
     "build:app": "npm run build && npm run build:server",
     "electron": "npm run build:app && electron .",

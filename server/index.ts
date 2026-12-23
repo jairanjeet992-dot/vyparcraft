@@ -1,7 +1,7 @@
 import express from 'express';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { db, logAudit, seedIfEmpty } from './db.ts';
+import { db, logAudit, seedDemoData } from './db.ts';
 import {
   INDIAN_STATES,
   buildEInvoiceJson,
@@ -138,7 +138,7 @@ import type {
   Party,
 } from '../src/types.ts';
 
-seedIfEmpty();
+// No auto-seed: fresh database = no company, app shows first-run create-company screen.
 
 const app = express();
 app.disable('x-powered-by');
@@ -193,6 +193,13 @@ app.get('/api/states', (_req, res) => {
 app.get('/api/companies', (_req, res) => {
   const rows = db.prepare('SELECT * FROM companies ORDER BY id ASC').all();
   res.json(rows);
+});
+
+// Explicit opt-in only (Settings button). Never called on startup/first run.
+app.post('/api/demo-data', (_req, res) => {
+  const id = seedDemoData();
+  const company = db.prepare('SELECT * FROM companies WHERE id = ?').get(id);
+  res.status(201).json(company);
 });
 
 function normalizeComplianceInput(body: Record<string, unknown>, existing?: Company) {
@@ -257,6 +264,10 @@ app.post('/api/companies', (req, res) => {
     return;
   }
   const cleanGstin = comp.registration_type === 'unregistered' ? '' : String(gstin || '').trim().toUpperCase();
+  if (cleanGstin && !/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][0-9A-Z]Z[0-9A-Z]$/.test(cleanGstin)) {
+    res.status(400).json({ error: 'GSTIN format galat hai. 15 character ka sahi GSTIN dalo, ya khaali chhodo.' });
+    return;
+  }
   const stateObj = INDIAN_STATES.find((s) => s.code === state_code);
   const result = db
     .prepare(

@@ -19,6 +19,15 @@ before(async () => {
   await new Promise<void>((resolve) => server.once('listening', () => resolve()));
   const addr = server.address() as AddressInfo;
   baseUrl = `http://127.0.0.1:${addr.port}/api`;
+  // Fresh DB must have NO auto-created demo company; create one explicitly.
+  const existing = await (await fetch(baseUrl + '/companies')).json() as unknown[];
+  if (!Array.isArray(existing) || existing.length !== 0) throw new Error('fresh DB should start with zero companies');
+  const created = await fetch(baseUrl + '/companies', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'E2E Test Company', gstin: '29AABCE1234K1Z5', state_code: '29', state_name: 'Karnataka', registration_type: 'regular', fy_start: '2026-04-01', address: '100 Test Road, Bengaluru 560001', phone: '9000000001' }),
+  });
+  if (!created.ok) throw new Error('e2e company create failed: ' + created.status);
 });
 
 after(async () => {
@@ -177,7 +186,9 @@ describe('VyparCraft Full Feature E2E Suite', () => {
     assert.equal((await apiJson('/loans', 'POST', { company_id: cid, lender_name: 'SIDBI', principal: 100000, interest_rate: 9.5, emi_amount: 4500 })).status, 201);
     assert.equal((await apiJson('/batches', 'POST', { company_id: cid, item_id: itemRes.data.id, batch_no: 'B-1', serial_no: 'S-1', expiry_date: '2027-12-31', godown: 'Main', qty: 5 })).status, 201);
     assert.equal((await apiJson('/stock-transfers', 'POST', { company_id: cid, item_id: itemRes.data.id, from_godown: 'Main', to_godown: 'Branch', qty: 2 })).status, 201);
-    assert.equal((await apiJson('/manufacturing', 'POST', { company_id: cid, finished_item_id: itemRes.data.id, finished_qty: 1, raw_item_id: 1, raw_qty: 1 })).status, 201);
+    const rawItem = await apiJson<{ id: number }>('/items', 'POST', { company_id: cid, name: 'Raw Material', sku: 'E2E-RAW', hsn_sac: '8471', unit: 'PCS', sale_price: 1000, purchase_price: 500, gst_rate: 18, cess_rate: 0, stock_qty: 10, min_stock: 1 });
+    assert.equal(rawItem.status, 201);
+    assert.equal((await apiJson('/manufacturing', 'POST', { company_id: cid, finished_item_id: itemRes.data.id, finished_qty: 1, raw_item_id: rawItem.data.id, raw_qty: 1 })).status, 201);
 
     // 5. PDF OCR Parse
     const pdfStream = 'BT\n(TAX INVOICE) Tj\n(GSTIN: 27AABCE1234K1Z5) Tj\n(Invoice No: E2E-PDF-7) Tj\n(Grand Total: 2360.00) Tj\nET';
