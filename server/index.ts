@@ -5774,11 +5774,26 @@ app.post('/api/invoices/:id/cancel', (req, res) => {
 });
 
 export function startServer(port = 4000, host = '127.0.0.1') {
+  // Desktop app: serve the built UI from the same origin as the API so the
+  // packaged app needs no separate web server (and no npm) on the user PC.
+  const staticDir = process.env.VYPARCRAFT_STATIC_DIR;
+  if (staticDir) {
+    app.use(express.static(staticDir));
+    app.get(/^(?!\/api\/).*/, (_req, res) => {
+      res.sendFile(path.join(staticDir, 'index.html'));
+    });
+  }
   return app.listen(port, host, () => {
     console.log(`VyparCraft API running on http://${host}:${port}`);
   });
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  startServer();
+const isDirectRun =
+  process.env.VYPARCRAFT_DESKTOP === '1' ||
+  (process.argv[1] &&
+    (import.meta.url === pathToFileURL(process.argv[1]).href ||
+      /server[/\\]index\.(ts|cjs|js|mjs)$/.test(process.argv[1]) ||
+      /dist-server[/\\]index\.cjs$/.test(process.argv[1])));
+if (isDirectRun) {
+  startServer(Number(process.env.VYPARCRAFT_PORT || 4000));
 }

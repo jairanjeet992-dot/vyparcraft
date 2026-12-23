@@ -29,6 +29,25 @@ Sabse badi baat: **aapka data aapke paas rehta hai.** Koi cloud subscription nah
 koi OTP/login ki deewaar nahi — software aapke computer par chalta hai aur data ek
 local SQLite file (`vyparcraft.db`) me save hota hai. Internet band ho, tab bhi billing chalegi.
 
+## ⬇️ Download — Tally ki tarah install karo, npm ki zaroorat nahi
+
+**[👉 Latest version download karo (GitHub Releases)](https://github.com/jairanjeet992-dot/vyparcraft/releases/latest)**
+
+| Computer | File | Kaise install karein |
+|---|---|---|
+| **Windows** | `VyparCraft-Setup-x.x.x.exe` | Download karke double-click karo, Next-Next-Finish. Desktop par VyparCraft ka icon ban jayega |
+| **Linux** | `VyparCraft-x.x.x.AppImage` | Download karke file ko executable banao (`chmod +x`) aur double-click karo |
+
+Pehli baar khulne par:
+
+- App khud apna local server start karta hai — **Node.js, npm ya koi command chalane ki zaroorat nahi**
+- Aapka data aapke user folder me safe rehta hai (Windows: `%APPDATA%\VyparCraft\vyparcraft.db`) — app update/uninstall karne par bhi data nahi udta
+- Sample company ke saath app khulega, apni company Settings se bana lo
+- Windows SmartScreen "unknown publisher" warning de sakta hai (app abhi code-signed nahi hai) — **More info → Run anyway** dabao
+
+> Release abhi ban rahi hai to upar wala link khaali dikhega. Developer ke liye neeche
+> "Source se chalana" wala tareeka hai, aur installer khud banane ke liye `npm run dist`.
+
 ## Kyun VyparCraft? — Honest Comparison
 
 Market ke mashhoor software se seedhi tulna (keemat December 2026 ke aas-paas ki listed price, GST alag):
@@ -109,7 +128,10 @@ wo neeche [Roadmap](#roadmap) me saaf likha hai — koi jhootha daava nahi.
   e-way bill, TDS/TCS/RCM — backend me enforce hote hain, sirf dikhawa nahi
 - Multi-firm, batch/expiry/serial stock, godown, barcode labels, backup/restore
 
-## Shuru kaise karein
+## Source se chalana (sirf developer ke liye)
+
+Aam user ke liye upar wala **Download** wala tareeka hai — ye wala sirf code
+badalne walo ke liye hai.
 
 **Zaroorat:** [Node.js 22.13+](https://nodejs.org) (built-in SQLite ke liye)
 
@@ -129,6 +151,9 @@ Phir browser me kholo: **http://localhost:5173**
 | `npm test` | 177 tests chalao |
 | `npm run typecheck` | TypeScript check |
 | `npm run build` | Production build (`dist/`) |
+| `npm run electron` | Desktop app chala kar dekho |
+| `npm run dist:win` | Windows installer (`.exe`) banao |
+| `npm run dist:linux` | Linux AppImage banao |
 
 ## Tech Stack
 

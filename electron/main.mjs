@@ -1,12 +1,13 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
-import { spawn } from 'node:child_process';
+import { app, BrowserWindow, dialog, ipcMain, shell, utilityProcess } from 'electron';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 let apiProcess = null;
 let mainWindow = null;
+let appUrl = null;
 const approvedPdfPaths = new Set();
 
 function getStorePath() {
@@ -25,7 +26,62 @@ function writeStore(data) {
   fs.writeFileSync(getStorePath(), JSON.stringify(data, null, 2), 'utf8');
 }
 
-function createWindow() {
+function findFreePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.once('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const { port } = srv.address();
+      srv.close(() => resolve(port));
+    });
+  });
+}
+
+async function waitForServer(url, timeoutMs = 30000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`${url}/api/states`);
+      if (res.ok) return true;
+    } catch {
+      // server not up yet
+    }
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  return false;
+}
+
+// Start the bundled API server inside Electron's own Node runtime
+// (utility process). The user's PC needs no Node.js and no npm.
+// Data lives in the per-user app-data folder, safe across updates.
+async function startApiServer() {
+  const port = await findFreePort();
+  const userData = app.getPath('userData');
+  fs.mkdirSync(userData, { recursive: true });
+  const serverBundle = path.join(__dirname, '..', 'dist-server', 'index.cjs');
+  const staticDir = path.join(__dirname, '..', 'dist');
+  apiProcess = utilityProcess.fork(serverBundle, [], {
+    serviceName: 'VyparCraft API',
+    stdio: 'inherit',
+    env: {
+      ...process.env,
+      VYPARCRAFT_PORT: String(port),
+      VYPARCRAFT_DESKTOP: '1',
+      VYPARCRAFT_DB_PATH: path.join(userData, 'vyparcraft.db'),
+      VYPARCRAFT_STATIC_DIR: staticDir,
+      VYPARCRAFT_OCR_CACHE_DIR: path.join(userData, 'ocr-cache'),
+    },
+  });
+  apiProcess.on('exit', (code) => {
+    console.error('VyparCraft API process exited with code', code);
+  });
+  appUrl = `http://127.0.0.1:${port}`;
+  const ok = await waitForServer(appUrl);
+  if (!ok) throw new Error('VyparCraft server did not start in time');
+  return appUrl;
+}
+
+function createWindow(url) {
   mainWindow = new BrowserWindow({
     width: 1366,
     height: 860,
@@ -38,26 +94,21 @@ function createWindow() {
     },
   });
 
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('https://wa.me/')) {
-      void shell.openExternal(url);
+  mainWindow.webContents.setWindowOpenHandler(({ url: target }) => {
+    if (target.startsWith('https://wa.me/')) {
+      void shell.openExternal(target);
     }
     return { action: 'deny' };
   });
 
   mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
+    if (appUrl && targetUrl.startsWith(appUrl)) return;
     const allowedDev = process.env.VITE_DEV_SERVER_URL;
     if (allowedDev && targetUrl.startsWith(allowedDev)) return;
-    if (targetUrl.startsWith('file://')) return;
     event.preventDefault();
   });
 
-  const devUrl = process.env.VITE_DEV_SERVER_URL;
-  if (devUrl) {
-    mainWindow.loadURL(devUrl);
-  } else {
-    mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
-  }
+  mainWindow.loadURL(url);
 }
 
 ipcMain.handle('vyparcraft:save-pdf', async (_event, defaultName) => {
@@ -109,19 +160,38 @@ ipcMain.handle('vyparcraft:store-set', async (_event, key, value) => {
   return true;
 });
 
-app.whenReady().then(() => {
-  if (process.env.VYPARCRAFT_API_EXTERNAL !== '1') {
-    apiProcess = spawn('node', ['--experimental-strip-types', path.join(__dirname, '..', 'server', 'index.ts')], {
-      stdio: 'inherit',
-    });
-    apiProcess.on('error', (err) => {
-      console.error('Failed to spawn API server:', err.message);
-    });
-  }
-  createWindow();
-});
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+
+  app.whenReady().then(async () => {
+    try {
+      const devUrl = process.env.VITE_DEV_SERVER_URL;
+      if (devUrl && process.env.VYPARCRAFT_API_EXTERNAL === '1') {
+        createWindow(devUrl);
+        return;
+      }
+      const url = await startApiServer();
+      createWindow(devUrl || url);
+    } catch (err) {
+      dialog.showErrorBox('VyparCraft start nahi hua', String(err?.message || err));
+      app.quit();
+    }
+  });
+}
 
 app.on('window-all-closed', () => {
   if (apiProcess) apiProcess.kill();
   if (process.platform !== 'darwin') app.quit();
+});
+
+app.on('before-quit', () => {
+  if (apiProcess) apiProcess.kill();
 });
