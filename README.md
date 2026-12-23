@@ -29,6 +29,27 @@ Sabse badi baat: **aapka data aapke paas rehta hai.** Koi cloud subscription nah
 koi OTP/login ki deewaar nahi — software aapke computer par chalta hai aur data ek
 local SQLite file (`vyparcraft.db`) me save hota hai. Internet band ho, tab bhi billing chalegi.
 
+## Screenshots
+
+> Neeche ke screenshots sample/demo data ke saath liye gaye hain — koi asli
+> company, GSTIN ya bank account nahi dikh raha.
+
+### Dashboard — receivable, payable, sale aur GST scrutiny ek screen par
+
+![VyparCraft dashboard](docs/screenshots/01-dashboard.png)
+
+### GST Reconciliation (2A / 2B / IMS) — match %, ITC at-risk aur IMS suggestion
+
+![GST reconciliation with match percentage and ITC at risk](docs/screenshots/02-gst-recon.png)
+
+### Bank Statement Import — har bank format, review ke baad hi posting
+
+![Bank statement import review with balance check](docs/screenshots/03-bank-statement-import.png)
+
+### CA Practice Tools — filing se pehle pre-filing scrutiny health score
+
+![CA practice pre-filing scrutiny checks](docs/screenshots/04-ca-practice-tools.png)
+
 ## Kyun VyparCraft? — Honest Comparison
 
 Market ke mashhoor software se seedhi tulna (keemat December 2026 ke aas-paas ki listed price, GST alag):
