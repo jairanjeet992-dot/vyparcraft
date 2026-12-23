@@ -1,15 +1,25 @@
 <div align="center">
 
-# 🧾 VyparCraft
+# 🧾 VyparCraft — Free GST Billing, Accounting & CA Automation Software for India (Tally Alternative, Offline)
 
 ### Dukaan ka hisaab, accountant ki speed — bina subscription ke.
 
-**Free, open-source GST billing + accounting + CA automation software for Indian businesses.**
+**VyparCraft ek free, open-source GST billing software aur accounting software hai,
+jo khaas Indian businesses, accountants aur CAs ke liye banaya gaya hai.**
+Ye ek **offline Tally alternative** hai — invoice software, stock/inventory, GSTR-1
+aur GSTR-3B reports, GST reconciliation (GSTR-2A / 2B / IMS), har bank format ka
+bank statement import, bill photo OCR, Tally direct push aur CA practice tools
+(multi-client dashboard, due-date calendar, 26AS/AIS match) — sab ek hi app me,
+bina monthly subscription ke. Munim ya Vyapar jaisa cloud billing software chahiye
+lekin data apne computer par rakhna hai, to VyparCraft wahi kaam offline karta hai.
+
+**[⬇️ Download VyparCraft (Windows .exe / Linux) — GitHub Releases](https://github.com/jairanjeet992-dot/vyparcraft/releases/latest)**
+
 Offline-first · Data aapke apne computer par · Koi monthly fees nahi
 
 [![CI](https://github.com/jairanjeet992-dot/vyparcraft/actions/workflows/ci.yml/badge.svg)](https://github.com/jairanjeet992-dot/vyparcraft/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/Tests-177%20passing-brightgreen)](package.json)
+[![Tests](https://img.shields.io/badge/Tests-181%20passing-brightgreen)](package.json)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6?logo=typescript&logoColor=white)](tsconfig.json)
 [![React 19](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](package.json)
 [![Offline SQLite](https://img.shields.io/badge/Database-Offline%20SQLite-003B57?logo=sqlite&logoColor=white)](server/db.ts)
@@ -147,7 +157,7 @@ Phir browser me kholo: **http://localhost:5173**
 | Command | Kaam |
 |---|---|
 | `npm run dev` | App chalao (API + web dono) |
-| `npm test` | 177 tests chalao |
+| `npm test` | 181 tests chalao |
 | `npm run typecheck` | TypeScript check |
 | `npm run build` | Production build (`dist/`) |
 | `npm run electron` | Desktop app chala kar dekho |
