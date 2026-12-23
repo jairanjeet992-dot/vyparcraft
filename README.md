@@ -35,18 +35,17 @@ local SQLite file (`vyparcraft.db`) me save hota hai. Internet band ho, tab bhi 
 
 | Computer | File | Kaise install karein |
 |---|---|---|
-| **Windows** | `VyparCraft-Setup-x.x.x.exe` | Download karke double-click karo, Next-Next-Finish. Desktop par VyparCraft ka icon ban jayega |
+| **Windows** | `VyparCraft.Setup.x.x.x.exe` | Download karke double-click karo, Next-Next-Finish. Desktop par VyparCraft ka icon ban jayega |
 | **Linux** | `VyparCraft-x.x.x.AppImage` | Download karke file ko executable banao (`chmod +x`) aur double-click karo |
 
 Pehli baar khulne par:
 
 - App khud apna local server start karta hai — **Node.js, npm ya koi command chalane ki zaroorat nahi**
 - Aapka data aapke user folder me safe rehta hai (Windows: `%APPDATA%\VyparCraft\vyparcraft.db`) — app update/uninstall karne par bhi data nahi udta
-- Sample company ke saath app khulega, apni company Settings se bana lo
+- Pehli baar khulne par **Apni Company Banao** screen aayegi (koi sample data apne aap load nahi hota; try karna ho to Settings → **Demo data load karo**)
 - Windows SmartScreen "unknown publisher" warning de sakta hai (app abhi code-signed nahi hai) — **More info → Run anyway** dabao
 
-> Release abhi ban rahi hai to upar wala link khaali dikhega. Developer ke liye neeche
-> "Source se chalana" wala tareeka hai, aur installer khud banane ke liye `npm run dist`.
+> Developer ke liye neeche "Source se chalana" wala tareeka hai, aur installer khud banane ke liye `npm run dist`.
 
 ## Kyun VyparCraft? — Honest Comparison
 
@@ -182,7 +181,7 @@ Sach ye hai ki kuch cheezein abhi nahi hain — ye ban rahi hain:
 [MIT License](LICENSE) — free hai, istemal karo, badlo, baanto. Bas license note saath rakho.
 
 VyparCraft ek independent open-source project hai; kisi commercial accounting/GST
-software company se iska koi sambandh nahi hai. Pehli baar chalne par dikhne wali
+software company se iska koi sambandh nahi hai. Settings se optional load hone wali
 sample company/GSTIN sirf test ke liye nakli data hai.
 
 ---
