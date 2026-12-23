@@ -22,3 +22,6 @@ vyaparapp-2/
 *.log
 .DS_Store
 Thumbs.db
+
+# Desktop build outputs
+dist-server/
