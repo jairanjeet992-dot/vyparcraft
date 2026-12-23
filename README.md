@@ -36,19 +36,19 @@ local SQLite file (`vyparcraft.db`) me save hota hai. Internet band ho, tab bhi 
 
 ### Dashboard — receivable, payable, sale aur GST scrutiny ek screen par
 
-![VyparCraft dashboard](docs/screenshots/01-dashboard.png)
+![VyparCraft dashboard](docs/screenshots/01-dashboard.jpg)
 
 ### GST Reconciliation (2A / 2B / IMS) — match %, ITC at-risk aur IMS suggestion
 
-![GST reconciliation with match percentage and ITC at risk](docs/screenshots/02-gst-recon.png)
+![GST reconciliation with match percentage and ITC at risk](docs/screenshots/02-gst-recon.jpg)
 
 ### Bank Statement Import — har bank format, review ke baad hi posting
 
-![Bank statement import review with balance check](docs/screenshots/03-bank-statement-import.png)
+![Bank statement import review with balance check](docs/screenshots/03-bank-statement-import.jpg)
 
 ### CA Practice Tools — filing se pehle pre-filing scrutiny health score
 
-![CA practice pre-filing scrutiny checks](docs/screenshots/04-ca-practice-tools.png)
+![CA practice pre-filing scrutiny checks](docs/screenshots/04-ca-practice-tools.jpg)
 
 ## Kyun VyparCraft? — Honest Comparison
 
