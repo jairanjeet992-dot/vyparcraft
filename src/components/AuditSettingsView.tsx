@@ -1161,6 +1161,25 @@ export function SettingsView({ company, states, users, onRefresh, onSelectCompan
               </button>
             </form>
 
+            <div className="bg-amber-50 rounded-xl border border-amber-200 p-5 space-y-2">
+              <h3 className="font-semibold text-slate-800">Demo Data (Optional)</h3>
+              <p className="text-xs text-slate-600">
+                Sirf try karne ke liye ek alag sample company (Sample Traders) banegi. Aapki asli company ka data bilkul
+                nahi badlega. Ye kabhi apne aap load nahi hota.
+              </p>
+              <button
+                type="button"
+                onClick={async () => {
+                  const demo = await api.loadDemoData();
+                  await onRefresh();
+                  onSelectCompany(demo.id);
+                }}
+                className="inline-flex items-center gap-2 bg-amber-600 hover:bg-amber-700 text-white px-4 py-2 rounded-lg text-sm font-medium cursor-pointer"
+              >
+                Demo data load karo
+              </button>
+            </div>
+
             <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
               <h3 className="font-semibold text-slate-800">Users, Roles &amp; Permissions</h3>
               <form

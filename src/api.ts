@@ -83,6 +83,7 @@ export const api = {
     request<Company>('/api/companies', { method: 'POST', body: JSON.stringify(data) }),
   updateCompany: (id: number, data: Partial<Company>) =>
     request<Company>(`/api/companies/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+  loadDemoData: () => request<Company>('/api/demo-data', { method: 'POST', body: JSON.stringify({}) }),
 
   getParties: (companyId: number) => request<Party[]>(`/api/parties?companyId=${companyId}`),
   createParty: (data: Partial<Party>) =>

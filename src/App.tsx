@@ -8,6 +8,7 @@ import { CaAutomationView } from './components/CaAutomationView';
 import { AccountantToolsView } from './components/AccountantToolsView';
 import { DashboardView } from './components/DashboardView';
 import { EstimatesView } from './components/EstimatesView';
+import { FirstRunCompany } from './components/FirstRunCompany';
 import { GstReturnsView } from './components/GstReturnsView';
 import { InventoryAdvView } from './components/InventoryAdvView';
 import { ItemsView, PartiesView } from './components/PartiesItemsView';
@@ -40,7 +41,7 @@ export function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [states, setStates] = useState<Array<{ code: string; name: string }>>([]);
   const [companies, setCompanies] = useState<Company[]>([]);
-  const [activeCompanyId, setActiveCompanyId] = useState<number>(1);
+  const [activeCompanyId, setActiveCompanyId] = useState<number>(0);
   const [parties, setParties] = useState<Party[]>([]);
   const [items, setItems] = useState<Item[]>([]);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
@@ -176,11 +177,26 @@ export function App() {
     document.documentElement.style.fontSize = `${Math.max(85, Math.min(125, savedZoom))}%`;
   }, [activeCompanyId]);
 
-  if (loading || !activeCompany) {
+  if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50 text-slate-600 text-sm">
         Loading VyparCraft...
       </div>
+    );
+  }
+
+  // First run: no company yet -> create-company screen, never demo data.
+  if (!activeCompany) {
+    return (
+      <FirstRunCompany
+        states={states}
+        onCreated={(created) => {
+          setCompanies([created]);
+          setActiveCompanyId(created.id);
+          setActiveTab('dashboard');
+          void loadAll(created.id, period);
+        }}
+      />
     );
   }
 

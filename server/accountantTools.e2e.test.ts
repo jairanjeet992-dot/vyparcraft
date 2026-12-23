@@ -20,6 +20,16 @@ before(async () => {
   await new Promise<void>((resolve) => server.once('listening', () => resolve()));
   const addr = server.address() as AddressInfo;
   baseUrl = `http://127.0.0.1:${addr.port}/api`;
+  // Fresh DB must have NO auto-created demo company; create one explicitly.
+  const existing = await (await fetch(baseUrl + '/companies')).json() as unknown[];
+  if (!Array.isArray(existing) || existing.length !== 0) throw new Error('fresh DB should start with zero companies');
+  // These tests need sample parties/invoices: load demo explicitly (opt-in).
+  const created = await fetch(baseUrl + '/demo-data', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  });
+  if (!created.ok) throw new Error('e2e company create failed: ' + created.status);
 });
 
 after(async () => {
