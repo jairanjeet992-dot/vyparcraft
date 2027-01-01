@@ -1,157 +1,280 @@
 <div align="center">
 
-# 🧾 VyparCraft — Free GST Billing, Accounting & CA Automation Software for India (Tally Alternative, Offline)
+# VyparCraft
 
-### Dukaan ka hisaab, accountant ki speed — bina subscription ke.
+### Free GST Billing & Accounting Software for India — Offline, Open Source
 
-**VyparCraft ek free, open-source GST billing software aur accounting software hai,
-jo khaas Indian businesses, accountants aur CAs ke liye banaya gaya hai.**
-Ye ek **offline Tally alternative** hai — invoice software, stock/inventory, GSTR-1
-aur GSTR-3B reports, GST reconciliation (GSTR-2A / 2B / IMS), bank statement import (PDF/Excel/CSV, column mapping ke saath), bill photo OCR, Tally direct push aur CA practice tools
-(multi-client dashboard, due-date calendar, 26AS/AIS match) — sab ek hi app me,
-bina monthly subscription ke. Munim ya Vyapar jaisa cloud billing software chahiye
-lekin data apne computer par rakhna hai, to VyparCraft wahi kaam offline karta hai.
+**A free, offline Tally alternative for Indian shops, accountants and CAs.**
+GST invoicing, inventory, GSTR-1 / GSTR-3B reports, GSTR-2A / 2B / IMS
+reconciliation, bank statement import, bill OCR and Tally push — in one app,
+with **no monthly subscription** and your data stored on **your own computer**.
 
-**[⬇️ Download VyparCraft (Windows .exe / Linux) — GitHub Releases](https://github.com/jairanjeet992-dot/vyparcraft/releases/latest)**
-
-Offline-first · Data aapke apne computer par · Koi monthly fees nahi
+**[⬇️ Download VyparCraft for Windows / Linux](https://github.com/jairanjeet992-dot/vyparcraft/releases/latest)**
 
 [![CI](https://github.com/jairanjeet992-dot/vyparcraft/actions/workflows/ci.yml/badge.svg)](https://github.com/jairanjeet992-dot/vyparcraft/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Tests](https://img.shields.io/badge/Tests-299%20passing-brightgreen)](package.json)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6?logo=typescript&logoColor=white)](tsconfig.json)
-[![React 19](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](package.json)
-[![Offline SQLite](https://img.shields.io/badge/Database-Offline%20SQLite-003B57?logo=sqlite&logoColor=white)](server/db.ts)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-lightgrey)](https://github.com/jairanjeet992-dot/vyparcraft/releases/latest)
+[![Offline](https://img.shields.io/badge/Works-100%25%20Offline-success)](#why-vyparcraft)
+[![Made for India](https://img.shields.io/badge/Made%20for-India%20GST-orange)](#gst-features)
+
+*Dukaan ka hisaab, accountant ki speed — bina subscription ke.*
+*(Shop accounting at accountant speed — without a subscription.)*
 
 </div>
 
 ---
 
-## VyparCraft kya hai?
+## Table of Contents
 
-VyparCraft ek **free aur open-source** accounting software hai jo khaas taur par Indian
-**dukaandaar, accountant aur CA** ke roz ke kaam ke liye banaya gaya hai — GST billing,
-stock, bank statement import, GST reconciliation (2A/2B/IMS), Tally connection aur
-client-work automation, sab ek hi app me.
+- [Download & Install](#download--install)
+- [Why VyparCraft?](#why-vyparcraft)
+- [Who Is It For?](#who-is-it-for)
+- [Features](#features)
+  - [GST Billing & Invoicing](#gst-billing--invoicing)
+  - [GST Features (GSTR-1, 3B, 2B, E-Invoice, E-Way Bill)](#gst-features)
+  - [GST Reconciliation — GSTR-2A / 2B / IMS](#gst-reconciliation--gstr-2a--2b--ims)
+  - [Bank Statement Import](#bank-statement-import)
+  - [Bill Import & OCR](#bill-import--ocr)
+  - [Inventory & Stock](#inventory--stock)
+  - [Accounting Books & Reports](#accounting-books--reports)
+  - [Tally Integration](#tally-integration)
+  - [CA Practice Tools](#ca-practice-tools)
+- [Honest Limits — What VyparCraft Does Not Do Yet](#honest-limits--what-vyparcraft-does-not-do-yet)
+- [Comparison with Paid Billing Software](#comparison-with-paid-billing-software)
+- [FAQ](#faq)
+- [Run from Source (Developers)](#run-from-source-developers)
+- [Tech Stack](#tech-stack)
+- [Roadmap](#roadmap)
+- [License](#license)
 
-Sabse badi baat: **aapka data aapke paas rehta hai.** Koi cloud subscription nahi,
-koi OTP/login ki deewaar nahi — software aapke computer par chalta hai aur data ek
-local SQLite file (`vyparcraft.db`) me save hota hai. Internet band ho, tab bhi billing chalegi.
+---
 
-## ⬇️ Download — Tally ki tarah install karo, npm ki zaroorat nahi
+## Download & Install
 
-**[👉 Latest version download karo (GitHub Releases)](https://github.com/jairanjeet992-dot/vyparcraft/releases/latest)**
+**[👉 Get the latest release](https://github.com/jairanjeet992-dot/vyparcraft/releases/latest)** — no Node.js, no npm, no commands needed.
 
-| Computer | File | Kaise install karein |
+| Computer | File | How to install |
 |---|---|---|
-| **Windows** | `VyparCraft.Setup.x.x.x.exe` | Download karke double-click karo, Next-Next-Finish. Desktop par VyparCraft ka icon ban jayega |
-| **Linux** | `VyparCraft-x.x.x.AppImage` | Download karke file ko executable banao (`chmod +x`) aur double-click karo |
+| **Windows** | `VyparCraft.Setup.x.x.x.exe` | Download, double-click, Next → Next → Finish. A desktop icon is created. |
+| **Linux** | `VyparCraft-x.x.x.AppImage` | Download, make it executable (`chmod +x`), double-click. |
 
-Pehli baar khulne par:
+On first launch:
 
-- App khud apna local server start karta hai — **Node.js, npm ya koi command chalane ki zaroorat nahi**
-- Aapka data aapke user folder me safe rehta hai (Windows: `%APPDATA%\VyparCraft\vyparcraft.db`) — app update/uninstall karne par bhi data nahi udta
-- Pehli baar khulne par **Apni Company Banao** screen aayegi (koi sample data apne aap load nahi hota; try karna ho to Settings → **Demo data load karo**)
-- Windows SmartScreen "unknown publisher" warning de sakta hai (app abhi code-signed nahi hai) — **More info → Run anyway** dabao
+- The app starts its own local server automatically — nothing else to install.
+- Your data lives in a local SQLite file in your user folder
+  (Windows: `%APPDATA%\VyparCraft\vyparcraft.db`), so updates/uninstalls don't delete it.
+- A **Create Your Company** screen appears. No sample data is loaded automatically;
+  to try it out, use Settings → **Load demo data**.
+- Windows SmartScreen may show an "unknown publisher" warning (the app is not
+  code-signed yet) — click **More info → Run anyway**.
 
-> Developer ke liye neeche "Source se chalana" wala tareeka hai, aur installer khud banane ke liye `npm run dist`.
+## Why VyparCraft?
 
-## Kyun VyparCraft? — Honest Comparison
+Most GST billing software in India is cloud-based and subscription-priced:
+your books sit on someone else's server, and billing stops when the plan lapses.
+VyparCraft takes the opposite approach:
 
-Market ke mashhoor software se seedhi tulna (keemat December 2026 ke aas-paas ki listed price, GST alag):
+- **Free forever** — MIT-licensed open source, no subscription, no per-user fees.
+- **100% offline** — billing, stock and reports work without internet.
+- **Your data stays with you** — one local SQLite file you can back up, copy or move.
+- **Accountant-grade, not just billing** — bank statement import, GST reconciliation,
+  journal/contra vouchers, trial balance, P&L and balance sheet that actually tally.
+- **Honest by design** — imports always go through a review screen, figures are
+  never guessed, and [known limits](#honest-limits--what-vyparcraft-does-not-do-yet)
+  are documented instead of hidden.
 
-| | **VyparCraft** | Munim | Vyapar | TaxOne | TallyPrime |
-|---|---|---|---|---|---|
-| **Keemat** | **Free (MIT open-source)** | ₹3,599/saal billing + ₹5,999/saal GST filing alag | ₹4,399/saal | ~₹14,000/saal | ₹22,500 one-time |
-| **Data kahan?** | Aapke computer par, offline | Cloud (unke server par) | Cloud + desktop sync | Cloud | Apne computer par |
-| **GST billing + stock** | ✅ | ✅ | ✅ | ❌ (CA tool hai) | ✅ |
-| **Bank statement import (PDF/Excel/CSV)** | ✅ PDF/Excel/CSV, mapping yaad rakhta hai | Bank recon hai | Basic | ✅ | Bank recon hai |
-| **GST recon 2A/2B/IMS** | ✅ IMS accept/reject suggestion ke saath | ✅ (GST plan me) | Basic | ✅ | ✅ |
-| **Bill photo OCR** | ✅ Review screen ke saath | ✅ AI credits par | ❌ | ✅ | ❌ |
-| **Tally connection** | ✅ XML + direct push | Import | Export | ✅ Direct push | — (khud Tally hai) |
-| **CA tools (multi-client, due dates, notice)** | ✅ | Kuchh | ❌ | ✅ | ❌ |
-| **26AS/AIS match, cash warnings** | ✅ | ❌ | ❌ | Kuchh | ❌ |
-| **Per-company rule ON/OFF** (e-invoice, composition…) | ✅ Backend-enforced | ❌ | ❌ | ❌ | Kuchh |
-| **GST filing seedha portal par** | ❌ Sirf summary JSON milta hai (portal-upload wala GSTR JSON nahi); filing portal par khud bharni hogi | ✅ | ✅ | ✅ | ✅ |
-| **Mobile app** | ❌ Abhi nahi (roadmap me hai) | ✅ | ✅ | ✅ | ❌ |
+If you are searching for **free GST billing software in India**, an **offline
+accounting software** for your shop, or a **Tally alternative** that also helps
+with GSTR reconciliation and bank imports, VyparCraft is built for exactly that.
 
-**Seedha matlab:** Roz ke accountant kaam — bank statement, GST recon, bill import,
-Tally push, client due-dates — me VyparCraft paid software ki takkar ka hai, kuch jagah
-aage bhi, aur keemat **zero** hai. Jahan hum peeche hain (portal filing, mobile app),
-wo neeche [Roadmap](#roadmap) me saaf likha hai — koi jhootha daava nahi.
+## Who Is It For?
 
-## Kiske liye hai?
-
-- 🏪 **Dukaandaar / Trader** — GST bill, stock, udhaar, thermal print, bina subscription
-- 🧮 **Accountant** — bank statement import, GST recon, Tally push, month-end checklist
-- 👔 **CA / Tax Consultant** — multi-client dashboard, due-date calendar, document
-  collection, notice tracker, 26AS match
-- 💻 **Developer** — open-source hai, fork karke apne hisaab se badlo
+| User | What they use VyparCraft for |
+|---|---|
+| 🏪 **Shopkeepers & traders** | GST bills, stock, udhaar (credit) tracking, thermal printing — without subscription |
+| 🧮 **Accountants** | Bank statement import, GSTR-2B reconciliation, Tally push, month-end checklist |
+| 👔 **CAs & tax consultants** | Multi-client dashboard, due-date calendar, document checklist, 26AS/AIS matching |
+| 💻 **Developers** | Open-source codebase — fork it, audit it, adapt it |
 
 ## Features
 
-### 🧾 Billing & GST
-- Sale/Purchase invoice, credit/debit note, estimate, order, challan, recurring invoice
-- CGST/SGST/IGST auto, composition scheme, cess, round-off
-- Sabhi 36 states/UT ke GST state codes (Assam, North-East states, Jharkhand, Chhattisgarh samet) aur GSTIN checksum validation
-- RCM purchase par **self-invoice document** banta hai (RCMDOM = unregistered supplier, RCMIMP = import of services); 1 Jan 2027 se turnover ₹5cr se zyada walo ke liye us par **IRN mandatory** hai (Notification 04/2026-CT) — IRP JSON (schema 1.2) export + manual IRN save hota hai, 30-din (Rule 47A) deadline warning ke saath. RCM liability/ITC ki alag posting aur TDS/TCS abhi note-only hain
-- **1 Jan 2027 changes:** e-way bill number 12 ya **14 digit**, consolidated 10 ya **11 digit** dono accept hote hain (GSTN Advisory 687); apni videshi office ko service ab export ho sakti hai (IGST Amendment 2026); GSTR-7A Table 7 invoice-wise working banti hai. MP ke liye alag se koi 1 Jan change nahi hai — central rules hi laagu hain
-- POS billing + 58mm/80mm thermal print, UPI QR ke saath invoice print
-- E-invoice **JSON export** (IRP format) + manual IRN entry — koi nakli IRN nahi banta
-- GSTR-1 / 3B / 4 / 9 summary taiyaar, **summary JSON** export (ye GST portal par upload hone wala JSON nahi hai), filing se pehle error checks — portal par filing khud karni hogi
-- Advance receipt invoice se auto-adjust hoti hai; GSTR-1 Table 11 advance received/adjusted summary me aata hai
-- Credit note ki 30-Nov time limit (s.34(2)), composition limit/inter-state rok, e-invoice ₹5cr mandatory warning, HSN 4/6-digit rule, B2C(L) ₹1 lakh — filing checks me flag hote hain
-- **Seema:** time-of-supply (services advance par tax timing), RCM liability/ITC posting, export LUT/shipping-bill aur place-of-supply ke s.12/13 rules abhi nahi hain — POS state code khud sahi bharna hoga
+### GST Billing & Invoicing
 
-### 🔍 GST Reconciliation (2A / 2B / IMS)
-- Portal file (JSON/Excel/CSV, koi bhi column layout) vs books — auto matching
-- Matched / mismatch / missing / duplicate saaf-saaf, ITC at-risk dashboard
-- **IMS mode:** accept / reject / pending suggestion wajah ke saath (portal par change khud karna hota hai)
-- Vendor-wise report, Excel export, vendor ko mismatch email (apne SMTP se)
+- Sale & purchase invoices, credit notes, debit notes, estimates, sales orders,
+  delivery challans and recurring invoices
+- Automatic **CGST / SGST / IGST** based on place of supply, composition scheme,
+  cess and round-off
+- All **36 GST state codes** (including North-East states) with GSTIN checksum validation
+- POS billing with 58mm / 80mm thermal printing and UPI QR code on invoices
+- Advance receipts auto-adjust against invoices; cheque-bounce reverses the linked
+  payment and reopens the invoice
+- Partial payments keep the invoice open with the correct outstanding amount —
+  an invoice is marked paid only when fully paid
 
-### 🏦 Bank Statement Import — PDF/Excel/CSV, column mapping ke saath
-- PDF / Excel / CSV / TSV — password wali PDF bhi (password save nahi hota)
-- Column auto-detect; pehli baar mapping confirm karo, **us bank ka format yaad reh jata hai**
-- Date ke alag style, debit/credit alag ya ek column me Dr/Cr, balance ho ya na ho
-- Narration se party pehchanna (UPI/NEFT/IMPS), ledger suggestion, duplicate flag
-- **Review ke bina entry kabhi post nahi hoti** — pehle dekho, phir confirm karo
+### GST Features
 
-### 📷 Bill Import & OCR
-- Purchase/sales register Excel/CSV import, mapping memory ke saath
-- Bill photo OCR (Windows OCR / tesseract.js) → editable review screen
-- Text-PDF bill aur e-invoice QR se data nikalna
-- Galat padhe to khaali chhodta hai + warning — **data guess kabhi nahi karta**
+- **GSTR-1, GSTR-3B, GSTR-4 and GSTR-9** summary reports with pre-filing error checks
+  (credit-note 30-November limit, B2C-Large ₹1 lakh threshold, HSN 4/6-digit rule,
+  composition limits, e-invoice ₹5 crore warning)
+- **E-invoice JSON export** in IRP format with manual IRN entry — no fake IRNs are generated
+- **RCM self-invoices** for reverse-charge purchases: `RCMDOM` (unregistered supplier)
+  and `RCMIMP` (import of services), with the 1 January 2027 IRN requirement
+  (Notification 04/2026–Central Tax) and 30-day Rule 47A deadline warnings
+- **E-way bill** numbers of 12 or 14 digits (consolidated 10 or 11) accepted,
+  per the January 2027 GSTN advisory
+- GSTR-1 Table 11 advance received/adjusted, GSTR-7A Table 7 invoice-wise working
+- ITC safeguards: blank-GSTIN invoices are never auto-matched, IMS-rejected
+  documents are flagged not-to-claim, 180-day payment rule warnings
 
-### 🔗 Tally & E-Commerce
-- Tally XML export/import (masters + vouchers)
-- **Tally direct push** — TallyPrime khula ho to entry seedha Tally me, duplicate-protection push log ke saath (already pushed voucher dobara nahi jata; fail hua voucher naam aur wajah ke saath dikhta hai)
-- E-commerce settlement sheet import — Amazon / Flipkart / Meesho **style** sheets ke liye generic column mapping hai (platform ka official auto-format nahi); pehli baar column mapping confirm karni padti hai
+> **Note:** the GSTR export is a **summary JSON for your records — it is not the
+> GST portal upload JSON**. Filing on the portal is still done by you or your CA.
+> RCM liability/ITC posting and TDS/TCS are currently note-only. See
+> [Honest Limits](#honest-limits--what-vyparcraft-does-not-do-yet).
 
-### 👔 CA Practice Tools
-- Multi-client dashboard, due-date calendar (GSTR-1/3B, TDS, advance tax…)
-- Document checklist + WhatsApp reminder **manual** hai — message taiyaar milta hai, Send aapko khud dabana padta hai; auto-send nahi hota
-- GSTR validation checks, notice tracker
+### GST Reconciliation — GSTR-2A / 2B / IMS
 
-### 🛡️ Smart Checks
-- 26AS / AIS import aur books ke TDS se match
-- Bade cash transaction warnings (269ST / 40A(3) / 194N), cheque bounce list
-- Month-end checklist — kya baki hai, ek screen par
+- Import portal files (JSON / Excel / CSV, any column layout) and auto-match against books
+- Matched / mismatch / missing / duplicate clearly separated, with an ITC at-risk dashboard
+- **IMS mode:** accept / reject / pending suggestions with reasons
+  (the change on the portal is made by you)
+- Vendor-wise mismatch report, Excel export, and mismatch email to vendors via your own SMTP
 
-### ⚙️ Per-Company Settings
-- Har company ke apne rule: regular/composition/unregistered, e-invoice ON/OFF,
-  e-way bill — backend me enforce hote hain, sirf dikhawa nahi (TDS/TCS/RCM settings note-only hain, upar dekho)
-- Multi-firm, batch/expiry/serial stock, godown, barcode labels
-- **Backup/restore:** full company backup JSON; restore merge hai (deleted data wapas, duplicate nahi; backup ke baad edit hui row purani value par wapas nahi jati)
-- **Journal + contra voucher** (salary accrual jaise), cheque bounce par linked payment auto-reverse, audit trail band nahi ho sakta (MCA rule)
-- Trial balance / P&L / balance sheet opening balances (bank/cash/stock/party) ke saath milte hain — plug figure nahi, gap ho to difference saaf dikhta hai
-- **Login / multi-user abhi nahi hai** — ye ek local, single-user app hai; staff-wise permission ya alag-alag login nahi milta
+### Bank Statement Import
 
-## Source se chalana (sirf developer ke liye)
+- Import bank statements from **PDF, Excel, CSV or TSV** — including password-protected
+  PDFs (the password is never saved)
+- Column auto-detection; confirm the mapping once and **that bank's format is remembered**
+- Handles different date styles, separate debit/credit columns or a single Dr/Cr column,
+  with or without running balance
+- Narration-based party recognition (UPI / NEFT / IMPS) with ledger suggestions
+  and duplicate detection using supplier + date + amount + reference/UTR
+- **Nothing posts without review** — you see every entry before confirming
 
-Aam user ke liye upar wala **Download** wala tareeka hai — ye wala sirf code
-badalne walo ke liye hai.
+### Bill Import & OCR
 
-**Zaroorat:** [Node.js 22.13+](https://nodejs.org) (built-in SQLite ke liye)
+- Purchase/sales register import from Excel/CSV with mapping memory
+- Bill photo OCR (Windows OCR / tesseract.js) into an editable review screen
+- Data extraction from text-PDF bills and e-invoice QR codes
+- If a value can't be read, it is left blank with a warning — **GST rate and HSN
+  are never guessed**
+
+### Inventory & Stock
+
+- Multi-firm support, batch / expiry / serial-number stock, godowns, barcode labels
+- Expired batches cannot be sold; stock transfers actually move batch/godown quantities
+- Delivery challans reduce stock on dispatch without double-counting at invoice time
+
+### Accounting Books & Reports
+
+- Party ledgers, outstanding ageing, day book, journal and contra vouchers
+- **Trial balance, P&L and balance sheet** with opening balances (bank/cash/stock/party)
+  that genuinely balance — no plug figures; any gap is shown as a difference
+- Receivables/payables show actual outstanding (total − payments), not invoice totals
+- Audit trail that cannot be switched off, duplicate-number and backdated-entry checks
+- Full company **backup to JSON** with merge-restore (deleted data returns, no duplicates)
+- Smart checks: 26AS/AIS matching, large-cash warnings (269ST / 40A(3) / 194N),
+  month-end checklist
+
+### Tally Integration
+
+- **Tally XML export/import** for masters and vouchers
+- **Tally direct push** — with TallyPrime open, entries go straight into Tally,
+  with duplicate-protection push logs: an already-pushed voucher is never sent
+  twice, and failed vouchers are listed with the reason
+- E-commerce settlement sheet import (Amazon / Flipkart / Meesho-style sheets via
+  generic column mapping); refunds become credit notes, never positive sales
+
+### CA Practice Tools
+
+- Multi-client dashboard and due-date calendar (GSTR-1/3B, TDS, advance tax…)
+- Document collection checklist with **manual** WhatsApp reminders — the message is
+  prepared for you, you press Send; there is no auto-send
+- GSTR validation checks and a notice tracker
+- Per-company rules (regular / composition / unregistered, e-invoice on/off,
+  e-way bill) enforced in the backend, not just shown in the UI
+
+## Honest Limits — What VyparCraft Does Not Do Yet
+
+We would rather tell you plainly than oversell:
+
+- ❌ **No direct GST portal filing** — GSTR exports are summaries, not portal-upload
+  JSON. You or your CA file on the portal.
+- ❌ **No login / multi-user** — it is a local, single-user app; no staff-wise
+  permissions yet. Do not expose it directly to the internet.
+- ❌ **RCM liability/ITC posting and TDS/TCS are note-only** (the RCM self-invoice
+  document and IRN workflow do work).
+- ❌ **No mobile app, no cloud sync, no WhatsApp auto-send, no bank auto-feed** yet.
+- ⚠️ Place-of-supply determination (IGST Act s.12/13), time-of-supply for service
+  advances, and export LUT/shipping-bill handling are not built in — enter the
+  correct state code yourself.
+- ⚠️ Always review imported entries and tax figures before posting or filing,
+  and verify statutory filings with your CA.
+
+### Hindi me short me — seemayein saaf-saaf
+
+- GSTR export **summary JSON** hai, portal-upload wala JSON nahi — filing portal par khud karni hogi.
+- RCM purchase par **self-invoice document** banta hai (RCMDOM / RCMIMP), IRN workflow ke saath; RCM liability/ITC posting aur TDS/TCS abhi note-only hain.
+- E-way bill 12 ya **14 digit**, consolidated 10 ya 11 digit — dono chalte hain.
+- WhatsApp reminder manual hai, **auto-send nahi hota** — Send aapko khud dabana padta hai.
+- Backup **restore merge hai** — deleted data wapas aata hai, duplicate nahi banta.
+- **Login / multi-user abhi nahi hai** — ye local, single-user app hai.
+- E-commerce settlement ke liye **generic column mapping** hai, platform ka official auto-format nahi.
+
+## Comparison with Paid Billing Software
+
+Indicative listed prices around December 2026, GST extra:
+
+| | **VyparCraft** | Munim | Vyapar | TaxOne | TallyPrime |
+|---|---|---|---|---|---|
+| **Price** | **Free (MIT open source)** | ₹3,599/yr billing + ₹5,999/yr GST filing | ₹4,399/yr | ~₹14,000/yr | ₹22,500 one-time |
+| **Data location** | Your computer, offline | Cloud | Cloud + desktop sync | Cloud | Your computer |
+| **GST billing + stock** | ✅ | ✅ | ✅ | ❌ (CA tool) | ✅ |
+| **Bank statement import** | ✅ PDF/Excel/CSV, mapping remembered | Bank recon | Basic | ✅ | Bank recon |
+| **GST recon 2A/2B/IMS** | ✅ With IMS suggestions | ✅ (GST plan) | Basic | ✅ | ✅ |
+| **Bill photo OCR** | ✅ With review screen | ✅ AI credits | ❌ | ✅ | ❌ |
+| **Tally connection** | ✅ XML + direct push | Import | Export | ✅ Direct push | — (is Tally) |
+| **CA tools** | ✅ | Partial | ❌ | ✅ | ❌ |
+| **Direct portal filing** | ❌ Summary only | ✅ | ✅ | ✅ | ✅ |
+| **Mobile app** | ❌ Roadmap | ✅ | ✅ | ✅ | ❌ |
+
+Paid software charges for cloud hosting, portal filing, mobile apps and support.
+VyparCraft is free because your data stays on your PC and those services are
+not included — the trade-off is stated openly above.
+
+## FAQ
+
+**Is VyparCraft really free?**
+Yes. It is MIT-licensed open source. Download it, use it for your business,
+no subscription and no per-invoice charges.
+
+**Does it work without internet?**
+Yes. Billing, inventory, reports and reconciliation all work offline.
+(OCR language data may download once on first use.)
+
+**Is it a Tally alternative?**
+For day-to-day GST billing, stock, bank import and GST reconciliation, yes —
+and it can also push entries into TallyPrime if you continue using Tally.
+It does not yet offer Tally's multi-user security or direct portal filing.
+
+**Can it file GSTR-1 / GSTR-3B on the GST portal?**
+No. It prepares GSTR-1/3B summaries and reconciliation so filing is fast and
+error-checked, but the actual filing is done on the portal by you or your CA.
+
+**Where is my data stored? Is it safe?**
+In a single SQLite file on your computer. Use the built-in full backup
+(JSON) regularly and keep a copy somewhere safe.
+
+**Which businesses is it suitable for?**
+Indian shops, traders, service providers, accountants and CA firms handling
+GST billing, stock, bank entries and client compliance work.
+
+## Run from Source (Developers)
+
+Regular users should use the [Download](#download--install) above.
+This section is only for changing the code.
+
+**Requires:** [Node.js 22.13+](https://nodejs.org) (for built-in SQLite)
 
 ```bash
 git clone https://github.com/jairanjeet992-dot/vyparcraft.git
@@ -160,53 +283,50 @@ npm install
 npm run dev
 ```
 
-Phir browser me kholo: **http://localhost:5173**
-(API server `http://127.0.0.1:4000` par chalta hai — sirf aapke computer ke liye, internet par nahi.)
+Then open **http://localhost:5173**
+(the API server runs on `http://127.0.0.1:4000` — your computer only, not the internet).
 
-| Command | Kaam |
+| Command | Purpose |
 |---|---|
-| `npm run dev` | App chalao (API + web dono) |
-| `npm test` | 299 tests chalao |
+| `npm run dev` | Run the app (API + web) |
+| `npm test` | Run the 299 tests |
 | `npm run typecheck` | TypeScript check |
 | `npm run build` | Production build (`dist/`) |
-| `npm run electron` | Desktop app chala kar dekho |
-| `npm run dist:win` | Windows installer (`.exe`) banao |
-| `npm run dist:linux` | Linux AppImage banao |
+| `npm run electron` | Preview the desktop app |
+| `npm run dist:win` | Build the Windows installer (`.exe`) |
+| `npm run dist:linux` | Build the Linux AppImage |
 
 ## Tech Stack
 
 - **Frontend:** React 19, TypeScript, Tailwind CSS v4, Lucide icons
 - **Backend:** Express 5, Node.js built-in SQLite (`node:sqlite`, WAL mode)
-- **Desktop:** Electron shell (`electron/`) — Windows desktop app ke liye
+- **Desktop:** Electron shell (`electron/`) for the Windows/Linux app
 - **OCR:** Windows built-in OCR / tesseract.js
 
 ## Roadmap
 
-Sach ye hai ki kuch cheezein abhi nahi hain — ye ban rahi hain:
-
-- [ ] **Login + multi-user** (staff permission ke saath)
-- [ ] **Mobile-friendly version / app**
-- [ ] **GST filing seedha portal par** (GSP account lagega — e-invoice auto-sync bhi wahi se)
-- [ ] **WhatsApp auto-send** (official WhatsApp Business API lagega, per-message charge hota hai)
-- [ ] **Cloud/hosted version** (login + cloud database ke baad hi surakshit hoga)
+- [ ] Login + multi-user with staff permissions
+- [ ] Mobile-friendly version / app
+- [ ] Direct GST portal filing (needs a GSP account; e-invoice auto-sync with it)
+- [ ] WhatsApp auto-send (official WhatsApp Business API, per-message pricing)
+- [ ] Cloud/hosted version (only after login + cloud database make it safe)
 - [ ] Bank feed auto-import
-
-> ⚠️ **Note:** Abhi ye software local/offline chalane ke liye hai. Login/auth ke bina
-> ise seedha internet par mat daalna. Import ki gayi entry aur tax figure hamesha
-> review karke post/file karein, aur statutory filing apne CA se verify karein.
 
 ## License
 
-[MIT License](LICENSE) — free hai, istemal karo, badlo, baanto. Bas license note saath rakho.
+[MIT License](LICENSE) — free to use, modify and distribute; keep the license notice.
 
-VyparCraft ek independent open-source project hai; kisi commercial accounting/GST
-software company se iska koi sambandh nahi hai. Settings se optional load hone wali
-sample company/GSTIN sirf test ke liye nakli data hai.
+VyparCraft is an independent open-source project and is not affiliated with
+Tally, Vyapar, Munim, TaxOne or any other commercial accounting/GST software
+company. Any sample company/GSTIN loaded from Settings is dummy test data.
 
 ---
 
 <div align="center">
 
-**VyparCraft** — hisaab aasan, data aapka, keemat zero. 🧾
+**VyparCraft** — free GST billing & accounting software for India.
+*Hisaab aasan, data aapka, keemat zero.* 🧾
+
+⭐ If VyparCraft helps your business, star the repo so other shopkeepers and accountants can find it.
 
 </div>
