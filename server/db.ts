@@ -238,6 +238,22 @@ db.exec(`
     notes TEXT DEFAULT ''
   );
 
+  CREATE TABLE IF NOT EXISTS tally_push_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    fingerprint TEXT NOT NULL,
+    company_name TEXT NOT NULL DEFAULT '',
+    voucher_type TEXT NOT NULL DEFAULT '',
+    voucher_number TEXT NOT NULL DEFAULT '',
+    voucher_date TEXT NOT NULL DEFAULT '',
+    party_name TEXT NOT NULL DEFAULT '',
+    target_url TEXT NOT NULL DEFAULT '',
+    remote_id TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pushed',
+    recorded_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(company_id, fingerprint)
+  );
+
   CREATE TABLE IF NOT EXISTS manufacturing_orders (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
@@ -558,6 +574,52 @@ ensureInvCol('meta_json', "TEXT NOT NULL DEFAULT '{}'");
 ensureInvCol('ack_date', 'TEXT DEFAULT NULL');
 ensureInvCol('signed_qr', 'TEXT DEFAULT NULL');
 ensureInvCol('eway_valid_until', 'TEXT DEFAULT NULL');
+// 1 Jan 2027 GST changes: RCM self-invoice (RCMDOM/RCMIMP) + consolidated EWB
+ensureInvCol('rcm_supply_type', "TEXT NOT NULL DEFAULT ''");
+ensureInvCol('self_invoice_no', "TEXT NOT NULL DEFAULT ''");
+ensureInvCol('self_invoice_date', "TEXT NOT NULL DEFAULT ''");
+ensureInvCol('supply_received_date', "TEXT NOT NULL DEFAULT ''");
+ensureInvCol('consolidated_eway_bill_no', 'TEXT DEFAULT NULL');
+
+// --- Accountant/CA audit round: journal + contra vouchers, cheque links,
+// advance flag, opening stock snapshot ---
+db.exec(`
+  CREATE TABLE IF NOT EXISTS journal_entries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    journal_date TEXT NOT NULL,
+    narration TEXT NOT NULL DEFAULT '',
+    lines_json TEXT NOT NULL DEFAULT '[]',
+    total REAL NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE TABLE IF NOT EXISTS contra_entries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    contra_date TEXT NOT NULL,
+    from_account TEXT NOT NULL,
+    to_account TEXT NOT NULL,
+    amount REAL NOT NULL DEFAULT 0,
+    bank_account_id INTEGER REFERENCES bank_accounts(id),
+    notes TEXT DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+`);
+const ensureCol = (table: string, col: string, def: string) => {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+};
+ensureCol('cheques', 'party_id', 'INTEGER REFERENCES parties(id)');
+ensureCol('cheques', 'invoice_id', 'INTEGER REFERENCES invoices(id)');
+ensureCol('cheques', 'payment_id', 'INTEGER REFERENCES payments(id)');
+ensureCol('payments', 'is_advance', 'INTEGER NOT NULL DEFAULT 0');
+ensureCol('items', 'opening_stock_qty', 'REAL');
+ensureCol('estimates', 'stock_moved', 'INTEGER NOT NULL DEFAULT 0');
+// Snapshot opening stock for rows created before this column existed: only
+// where no stock-moving invoice exists yet can we know it equals current.
+db.exec(`UPDATE items SET opening_stock_qty = stock_qty WHERE opening_stock_qty IS NULL
+  AND id NOT IN (SELECT DISTINCT item_id FROM invoice_items WHERE item_id IS NOT NULL)`);
+db.exec(`UPDATE items SET opening_stock_qty = 0 WHERE opening_stock_qty IS NULL`);
 
 export function logAudit(
   companyId: number,
@@ -566,10 +628,7 @@ export function logAudit(
   entityId: number | null,
   summary: string,
 ) {
-  const comp = db.prepare('SELECT audit_logging_enabled FROM companies WHERE id = ?').get(companyId) as
-    | { audit_logging_enabled?: number }
-    | undefined;
-  if (comp && comp.audit_logging_enabled === 0) return;
+  // Audit trail cannot be switched off (Companies (Audit and Auditors) Rules).
   db.prepare(
     'INSERT INTO audit_trails (company_id, action, entity_type, entity_id, summary) VALUES (?, ?, ?, ?, ?)',
   ).run(companyId, action, entityType, entityId, summary);
@@ -582,7 +641,7 @@ export function logAudit(
  * Returns the demo company id (existing one if already loaded).
  */
 export function seedDemoData(): number {
-  const existing = db.prepare("SELECT id FROM companies WHERE gstin = '29AABCA0000A1Z5'").get() as { id: number } | undefined;
+  const existing = db.prepare("SELECT id FROM companies WHERE gstin = '29AABCA0000A1ZT'").get() as { id: number } | undefined;
   if (existing) return existing.id;
 
   const compRes = db
@@ -592,7 +651,7 @@ export function seedDemoData(): number {
     )
     .run(
       'Sample Traders Pvt Ltd',
-      '29AABCA0000A1Z5',
+      '29AABCA0000A1ZT',
       '29',
       'Karnataka',
       'regular',
@@ -613,7 +672,7 @@ export function seedDemoData(): number {
       companyId,
       'Kaveri Retail Solutions',
       'customer',
-      '29AABCK4321L1Z2',
+      '29AABCK4321L1ZG',
       'registered',
       '29',
       'Karnataka',
@@ -628,7 +687,7 @@ export function seedDemoData(): number {
       companyId,
       'Sahyadri Tech Distributors',
       'customer',
-      '27AABCS8765M1Z9',
+      '27AABCS8765M1ZM',
       'registered',
       '27',
       'Maharashtra',
@@ -643,7 +702,7 @@ export function seedDemoData(): number {
       companyId,
       'Nandi Wholesale Traders',
       'supplier',
-      '29AABCN5544K1Z7',
+      '29AABCN5544K1Z4',
       'registered',
       '29',
       'Karnataka',
@@ -670,14 +729,14 @@ export function seedDemoData(): number {
   );
 
   const insertItem = db.prepare(
-    `INSERT INTO items (company_id, name, sku, hsn_sac, unit, sale_price, purchase_price, gst_rate, cess_rate, stock_qty, min_stock)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO items (company_id, name, sku, hsn_sac, unit, sale_price, purchase_price, gst_rate, cess_rate, stock_qty, min_stock, opening_stock_qty)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
 
-  const i1 = Number(insertItem.run(companyId, 'Thermal POS Printer 3-Inch', 'POS-300', '8443', 'PCS', 6500, 4800, 18, 0, 24, 5).lastInsertRowid);
-  const i2 = Number(insertItem.run(companyId, 'Barcode Scanner Wireless', 'SCN-2D', '8471', 'PCS', 3200, 2200, 18, 0, 40, 8).lastInsertRowid);
-  const i3 = Number(insertItem.run(companyId, 'VyparCraft Pro Annual License', 'TAX-PRO', '9983', 'LIC', 4999, 0, 18, 0, 100, 10).lastInsertRowid);
-  const i4 = Number(insertItem.run(companyId, 'Thermal Paper Roll (Pack of 10)', 'TPR-10', '4802', 'BOX', 450, 310, 12, 0, 85, 15).lastInsertRowid);
+  const i1 = Number(insertItem.run(companyId, 'Thermal POS Printer 3-Inch', 'POS-300', '8443', 'PCS', 6500, 4800, 18, 0, 24, 5, 24).lastInsertRowid);
+  const i2 = Number(insertItem.run(companyId, 'Barcode Scanner Wireless', 'SCN-2D', '8471', 'PCS', 3200, 2200, 18, 0, 40, 8, 40).lastInsertRowid);
+  const i3 = Number(insertItem.run(companyId, 'VyparCraft Pro Annual License', 'TAX-PRO', '9983', 'LIC', 4999, 0, 18, 0, 100, 10, 100).lastInsertRowid);
+  const i4 = Number(insertItem.run(companyId, 'Thermal Paper Roll (Pack of 10)', 'TPR-10', '4802', 'BOX', 450, 310, 12, 0, 85, 15, 85).lastInsertRowid);
 
   const seedInvoice = (
     invoiceNo: string,

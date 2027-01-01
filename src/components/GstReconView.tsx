@@ -405,12 +405,12 @@ export function GstReconView({
   };
 
   const loadSample = () => {
-    const sample = buildSampleReconData(periodFrom.slice(0, 7) || period, companyGstin || '29AAAPL1234C1Z5');
+    const sample = buildSampleReconData(periodFrom.slice(0, 7) || period, companyGstin || '29AAAPL1234C1ZA');
     setPortalFiles([sample.portal2B]);
     setGstr2AFiles([sample.portal2A]);
     setBookFiles([sample.books]);
     setUseBooks(false);
-    if (!companyGstin) setCompanyGstin('29AAAPL1234C1Z5');
+    if (!companyGstin) setCompanyGstin('29AAAPL1234C1ZA');
   };
 
   const visibleRows = useMemo(() => {
@@ -651,7 +651,7 @@ export function GstReconView({
           </label>
           <label className="flex flex-col gap-1 text-slate-600">
             GSTIN (optional)
-            <input value={companyGstin} onChange={(e) => setCompanyGstin(e.target.value.toUpperCase())} placeholder="29AAAPL1234C1Z5" className="border border-slate-300 rounded-lg px-2.5 py-2 bg-white font-mono" />
+            <input value={companyGstin} onChange={(e) => setCompanyGstin(e.target.value.toUpperCase())} placeholder="29AAAPL1234C1ZA" className="border border-slate-300 rounded-lg px-2.5 py-2 bg-white font-mono" />
           </label>
           <label className="flex flex-col gap-1 text-slate-600">
             Period type

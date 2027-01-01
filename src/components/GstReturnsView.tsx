@@ -29,7 +29,7 @@ export function GstReturnsView({ period, onChangePeriod, summary, initialSubTab 
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `vyparcraft-${summary.company.gstin || 'return'}-${summary.period}.json`;
+    a.download = `vyparcraft-gst-summary-${summary.company.gstin || 'return'}-${summary.period}.json`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -74,9 +74,11 @@ export function GstReturnsView({ period, onChangePeriod, summary, initialSubTab 
           <button
             onClick={exportJson}
             disabled={!summary}
+            title="VyparCraft summary JSON hai — GST portal par upload hone wala GSTR JSON nahi hai. Portal filing ke liye figures portal par khud bharne honge."
+
             className="inline-flex items-center gap-2 bg-slate-900 hover:bg-slate-800 text-white px-4 py-2 rounded-lg text-sm font-medium"
           >
-            <Download className="w-4 h-4" /> Export GST JSON
+            <Download className="w-4 h-4" /> Summary JSON (portal upload ke liye nahi)
           </button>
           <button
             onClick={exportHsnCsv}
@@ -175,7 +177,7 @@ export function GstReturnsView({ period, onChangePeriod, summary, initialSubTab 
               {showErrorsDetail && (
                 <div className="border-t border-slate-200 p-4">
                   {allErrs.length === 0 ? (
-                    <p className="text-xs text-emerald-700 font-medium">All GSTR-1 validation checks passed! Ready for portal JSON filing.</p>
+                    <p className="text-xs text-emerald-700 font-medium">All GSTR-1 validation checks passed! Summary figures taiyaar hain — GST portal par filing khud karni hogi (ye portal-upload JSON nahi banata).</p>
                   ) : (
                     <table className="w-full text-xs text-left">
                       <thead className="text-slate-500 uppercase border-b border-slate-200">

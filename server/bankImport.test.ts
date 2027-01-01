@@ -37,7 +37,7 @@ function parseCsv(text: string, ctx: EnrichContext = EMPTY_CTX) {
 const SBI_CSV = `Txn Date,Description,Debit,Credit,Balance
 01/12/2026,UPI/CR/512345678901/SHREE TRADERS/UTIB/shreetraders@okaxis,,25000.00,125000.00
 02/12/2026,NEFT*HDFC0001234*MAA ENTERPRISES*INV 1042,18400.00,,106600.00
-03/12/2026,GST CHALLAN 23ABCDE1234F1Z5 CPIN 26122300012345,12420.00,,94180.00
+03/12/2026,GST CHALLAN 23AABCE1234F1ZD CPIN 26122300012345,12420.00,,94180.00
 05/12/2026,CASH DEPOSIT SELF BRANCH INDORE,,50000.00,144180.00
 07/12/2026,UPI/DR/512398765432/AMAZON PAY/amazon@apl,2999.00,,141181.00
 10/12/2026,SALARY DEC 2026 STAFF PAYMENT,45000.00,,96181.00
@@ -100,7 +100,7 @@ describe('bank import: sample kit statements', () => {
     // Suggestions from the kit expectations
     assert.equal(rows[2].suggested_ledger, 'GST Payable');
     assert.equal(rows[2].confidence, 'sure');
-    assert.equal(rows[2].gstin, '23ABCDE1234F1Z5');
+    assert.equal(rows[2].gstin, '23AABCE1234F1ZD');
     assert.equal(rows[3].target_type, 'contra');
     assert.equal(rows[5].suggested_ledger, 'Staff Salary');
     assert.equal(rows[6].suggested_ledger, 'Bank Charges');
@@ -224,7 +224,7 @@ describe('bank import: PDF/text line format', () => {
     'Date Narration Debit Credit Balance',
     '02/12/2026 NEFT*HDFC0001234*MAA ENTERPRISES*INV 1042',
     '18,400.00 1,06,600.00',
-    '03/12/2026 GST CHALLAN 23ABCDE1234F1Z5 CPIN 26122300012345 12,420.00 Dr 94,180.00',
+    '03/12/2026 GST CHALLAN 23AABCE1234F1ZD CPIN 26122300012345 12,420.00 Dr 94,180.00',
     '05/12/2026 CASH DEPOSIT SELF',
     'BRANCH INDORE 50,000.00 1,44,180.00',
     'Closing Balance 1,44,180.00',
@@ -348,7 +348,7 @@ before(async () => {
   const created = await fetch(baseUrl + '/companies', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: 'Bank Import Test Co', gstin: '23ABCDE1234F1Z5', state_code: '23', state_name: 'Madhya Pradesh', registration_type: 'regular', fy_start: '2026-04-01' }),
+    body: JSON.stringify({ name: 'Bank Import Test Co', gstin: '23AABCE1234F1ZD', state_code: '23', state_name: 'Madhya Pradesh', registration_type: 'regular', fy_start: '2026-04-01' }),
   });
   if (!created.ok) throw new Error('test company create failed: ' + created.status);
 });
@@ -449,7 +449,7 @@ describe('bank import API: parse -> review -> post', () => {
     const incomes = await apiJson<Array<{ category: string }>>(`/other-incomes?companyId=${cid}`);
     assert.ok(incomes.data.some((i) => i.category === 'Interest Income'));
     const cash = await apiJson<Array<{ adj_type: string; amount: number }>>(`/cash-adjustments?companyId=${cid}`);
-    assert.ok(cash.data.some((c) => c.adj_type === 'reduce' && c.amount === 50000));
+    assert.ok(cash.data.some((c) => c.adj_type === 'contra_deposit' && c.amount === 50000));
 
     // Double-post is blocked.
     const repost = await apiJson<{ code: string }>('/bank-import/post', 'POST', {
@@ -628,7 +628,7 @@ describe('bank import API: parse -> review -> post', () => {
     const cid = companies.data[0].id;
     const other = await apiJson<{ id: number }>('/companies', 'POST', {
       name: 'Other Company',
-      gstin: '23ABCDE1234F1Z5',
+      gstin: '23AABCE1234F1ZD',
       state_code: '23',
       state_name: 'Madhya Pradesh',
     });

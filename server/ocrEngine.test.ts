@@ -8,7 +8,7 @@ describe('OCR Purchase Bill Engine', () => {
     const sample = [
       'TAX INVOICE',
       'Nandi Wholesale Traders',
-      'GSTIN: 29AABCN5544K1Z7',
+      'GSTIN: 29AABCN5544K1Z4',
       'Invoice No: PUR-OCR-991',
       'Date: 14/12/2026',
       '1. Thermal Printer | 8443 | 2 | 4800 | 18% | 11328',
@@ -20,7 +20,7 @@ describe('OCR Purchase Bill Engine', () => {
     ].join('\n');
 
     const parsed = parsePurchaseBillText(sample);
-    assert.equal(parsed.supplier_gstin, '29AABCN5544K1Z7');
+    assert.equal(parsed.supplier_gstin, '29AABCN5544K1Z4');
     assert.equal(parsed.supplier_name, 'Nandi Wholesale Traders');
     assert.equal(parsed.invoice_no, 'PUR-OCR-991');
     assert.equal(parsed.invoice_date, '2026-12-14');
@@ -31,7 +31,7 @@ describe('OCR Purchase Bill Engine', () => {
   });
 
   it('extracts text from FlateDecode PDF streams', () => {
-    const pdfStream = 'BT\n/F1 12 Tf\n(TAX INVOICE) Tj\n(GSTIN: 27AABCM1234K1Z8) Tj\n(Invoice No: PDF-108) Tj\n(Grand Total: 5900.00) Tj\nET';
+    const pdfStream = 'BT\n/F1 12 Tf\n(TAX INVOICE) Tj\n(GSTIN: 27AABCM1234K1ZM) Tj\n(Invoice No: PDF-108) Tj\n(Grand Total: 5900.00) Tj\nET';
     const compressed = zlib.deflateSync(Buffer.from(pdfStream, 'latin1'));
     const header = Buffer.from(`%PDF-1.4\n1 0 obj\n<< /Length ${compressed.length} /Filter /FlateDecode >>\nstream\n`, 'latin1');
     const footer = Buffer.from('\nendstream\nendobj\n%%EOF', 'latin1');
@@ -39,7 +39,7 @@ describe('OCR Purchase Bill Engine', () => {
 
     const text = extractTextFromPdfBuffer(pdfBuf);
     const parsed = parsePurchaseBillText(text, 'pdf-stream');
-    assert.equal(parsed.supplier_gstin, '27AABCM1234K1Z8');
+    assert.equal(parsed.supplier_gstin, '27AABCM1234K1ZM');
     assert.equal(parsed.invoice_no, 'PDF-108');
     assert.equal(parsed.grand_total, 5900);
   });

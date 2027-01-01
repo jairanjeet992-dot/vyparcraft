@@ -12,9 +12,9 @@ import {
 
 const REGISTER = [
   ['Invoice No', 'Invoice Date', 'Party Name', 'GSTIN', 'Item', 'HSN', 'Qty', 'Rate', 'GST %', 'Taxable Value', 'CGST', 'SGST', 'IGST', 'Total'],
-  ['PUR-101', '05/12/2026', 'Nandi Wholesale Traders', '29AABCN5544K1Z7', 'Thermal Printer', '8443', '2', '4800', '18', '9600', '864', '864', '0', '11328'],
-  ['PUR-101', '05/12/2026', 'Nandi Wholesale Traders', '29AABCN5544K1Z7', 'Paper Roll', '4802', '10', '310', '12', '3100', '186', '186', '0', '3472'],
-  ['PUR-102', '06/12/2026', 'Mehta Retail Mart', '27AABCM1234K1Z8', 'POS Terminal', '8471', '1', '6500', '18', '6500', '0', '0', '1170', '7670'],
+  ['PUR-101', '05/12/2026', 'Nandi Wholesale Traders', '29AABCN5544K1Z4', 'Thermal Printer', '8443', '2', '4800', '18', '9600', '864', '864', '0', '11328'],
+  ['PUR-101', '05/12/2026', 'Nandi Wholesale Traders', '29AABCN5544K1Z4', 'Paper Roll', '4802', '10', '310', '12', '3100', '186', '186', '0', '3472'],
+  ['PUR-102', '06/12/2026', 'Mehta Retail Mart', '27AABCM1234K1ZM', 'POS Terminal', '8471', '1', '6500', '18', '6500', '0', '0', '1170', '7670'],
   ['PUR-103', '07/12/2026', 'Bad Gstin Co', '29SHORT', 'Widget', '', '1', '1000', '', '', '', '', '', ''],
 ];
 
@@ -41,7 +41,7 @@ describe('bill register import (Phase 2)', () => {
     assert.ok(!bills[1].warnings.some((w) => w.includes('IGST')));
   });
 
-  it('warns on bad GSTIN, missing HSN and assumed GST rate', () => {
+  it('warns on bad GSTIN, missing HSN and missing GST rate without guessing', () => {
     const det = detectRegisterMapping(REGISTER);
     const bills = rowsToRegisterBills(REGISTER, det.headerIndex, det.mapping, {
       defaultDocType: 'purchase',
@@ -50,9 +50,14 @@ describe('bill register import (Phase 2)', () => {
     const bad = bills[2];
     assert.ok(bad.warnings.some((w) => w.includes('GSTIN')));
     assert.ok(bad.warnings.some((w) => w.includes('HSN')));
-    assert.ok(bad.warnings.some((w) => w.includes('assumed 18%')));
+    // No invented 18% / HSN 8471: rate stays 0, HSN stays blank, and the
+    // bill is held unselected until the user fills the real values.
+    assert.ok(bad.warnings.some((w) => w.includes('GST rate not in file')));
+    assert.equal(bad.lines[0].gst_rate, 0);
+    assert.equal(bad.lines[0].hsn_sac, '');
+    assert.equal(bad.selected, false);
     assert.equal(bad.taxable_total, 1000);
-    assert.equal(bad.grand_total, 1180);
+    assert.equal(bad.grand_total, 1000);
   });
 
   it('asks for mapping when the format is unknown', () => {
@@ -76,7 +81,7 @@ describe('bill register import (Phase 2)', () => {
         invoice_no: 'PUR/101',
         doc_type: 'purchase',
         party_name: 'Nandi Wholesale Traders',
-        party_gstin: '29AABCN5544K1Z7',
+        party_gstin: '29AABCN5544K1Z4',
         invoice_date: '2026-12-05',
         grand_total: 14800,
       },
@@ -84,7 +89,7 @@ describe('bill register import (Phase 2)', () => {
         invoice_no: 'PUR-999',
         doc_type: 'purchase',
         party_name: 'Mehta Retail Mart',
-        party_gstin: '27AABCM1234K1Z8',
+        party_gstin: '27AABCM1234K1ZM',
         invoice_date: '2026-12-06',
         grand_total: 7670,
       },
@@ -101,7 +106,7 @@ describe('bill register import (Phase 2)', () => {
       defaultDocType: 'purchase',
       companyStateCode: '29',
     });
-    applyTwoBHints(bills, [{ supplier_gstin: '29AABCN5544K1Z7', invoice_no: 'PUR-101', total_value: 14800 }]);
+    applyTwoBHints(bills, [{ supplier_gstin: '29AABCN5544K1Z4', invoice_no: 'PUR-101', total_value: 14800 }]);
     assert.equal(bills[0].two_b_hint, 'in_2b');
     assert.equal(bills[1].two_b_hint, 'not_in_2b');
     assert.ok(bills[1].warnings.some((w) => w.includes('GSTR-2B')));
@@ -109,8 +114,8 @@ describe('bill register import (Phase 2)', () => {
 
   it('parses e-invoice QR JWT text and plain JSON, rejects junk', () => {
     const payload = {
-      SellerGstin: '29AABCN5544K1Z7',
-      BuyerGstin: '29AABCA0000A1Z5',
+      SellerGstin: '29AABCN5544K1Z4',
+      BuyerGstin: '29AABCA0000A1ZT',
       DocNo: 'INV-77',
       DocTyp: 'INV',
       DocDt: '05/12/2026',
@@ -143,7 +148,7 @@ describe('bill register import (Phase 2)', () => {
     assert.equal(classifyDocumentText(''), 'needs_ocr');
     assert.equal(classifyDocumentText('x'), 'needs_ocr');
     assert.equal(
-      classifyDocumentText('TAX INVOICE Nandi Traders GSTIN 29AABCN5544K1Z7 Invoice No PUR-1 Grand Total 14800'),
+      classifyDocumentText('TAX INVOICE Nandi Traders GSTIN 29AABCN5544K1Z4 Invoice No PUR-1 Grand Total 14800'),
       'bill_text',
     );
   });

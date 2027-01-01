@@ -278,8 +278,11 @@ export interface FinancialReportData {
   balance_sheet: {
     assets: { cash_and_bank: number; receivables: number; closing_stock: number; total: number };
     liabilities: { payables: number; net_gst_payable: number; loans: number; retained_earnings: number; opening_capital: number; total: number };
+    difference: number;
+    balanced: boolean;
   };
   trial_balance: Array<{ account: string; debit: number; credit: number }>;
+  trial_balance_summary: { total_debit: number; total_credit: number; difference: number; balanced: boolean };
   day_book: Array<{ date: string; ref: string; kind: string; party: string; debit: number; credit: number }>;
   cash_flow: { operating_in: number; operating_out: number; expenses_out: number; net_cash_flow: number };
   sale_aging: Array<{ invoice_no: string; party_name: string; invoice_date: string; days_old: number; bucket: string; amount: number }>;
@@ -547,6 +550,12 @@ export interface Invoice {
   signed_qr?: string | null;
   eway_bill_no: string | null;
   eway_valid_until?: string | null;
+  consolidated_eway_bill_no?: string | null;
+  rcm_supply_type?: string;
+  self_invoice_no?: string;
+  self_invoice_date?: string;
+  supply_received_date?: string;
+  compliance_warnings?: string[];
   orig_invoice_no?: string;
   orig_invoice_date?: string;
   meta_json?: string;
@@ -818,6 +827,7 @@ export interface TallyImportParseResult {
 export interface SettlementRow {
   row_no: number;
   order_id: string;
+  doc_type: 'sale' | 'credit_note';
   date: string;
   item_name: string;
   hsn_sac: string;

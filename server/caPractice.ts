@@ -3,7 +3,7 @@
 // and GSTR-1/3B pre-filing validation checks. Pure functions; DB and
 // endpoints live in index.ts.
 
-import { getCompanyRegistrationType, isEinvoiceEnabled, isValidGstin, round2 } from './gstEngine.ts';
+import { B2CL_THRESHOLD, getCompanyRegistrationType, isEinvoiceEnabled, isValidGstin, round2 } from './gstEngine.ts';
 import type { Company, Invoice, InvoiceItem, Party } from '../src/types.ts';
 
 export interface DueDateEvent {
@@ -266,8 +266,8 @@ export function validateGstr(
     if (inv.doc_type === 'purchase' && taxTotal > 0 && !(gstin && isValidGstin(gstin))) {
       add('ITC_NO_SUPPLIER_GSTIN', 'warn', inv, `Purchase charges ₹${taxTotal} GST but supplier GSTIN is missing/invalid — ITC will be blocked.`);
     }
-    if (!gstin && inv.doc_type === 'sale' && interstate && inv.grand_total > 250000) {
-      add('B2CL_HIGH_VALUE', 'warn', inv, `Inter-state B2C sale of ₹${inv.grand_total} (above ₹2.5 lakh) — check place of supply; it is reported in B2CL.`);
+    if (!gstin && inv.doc_type === 'sale' && interstate && inv.grand_total > B2CL_THRESHOLD) {
+      add('B2CL_HIGH_VALUE', 'warn', inv, `Inter-state B2C sale of ₹${inv.grand_total} (above ₹1 lakh) — check place of supply; it is reported in B2CL.`);
     }
     if ((inv.doc_type === 'credit_note' || inv.doc_type === 'debit_note') && !(inv.orig_invoice_no || '').trim()) {
       add('NOTE_NO_ORIGINAL', 'warn', inv, 'Credit/debit note has no original invoice reference.');

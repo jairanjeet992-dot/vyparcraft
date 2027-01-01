@@ -7,8 +7,7 @@
 **VyparCraft ek free, open-source GST billing software aur accounting software hai,
 jo khaas Indian businesses, accountants aur CAs ke liye banaya gaya hai.**
 Ye ek **offline Tally alternative** hai — invoice software, stock/inventory, GSTR-1
-aur GSTR-3B reports, GST reconciliation (GSTR-2A / 2B / IMS), har bank format ka
-bank statement import, bill photo OCR, Tally direct push aur CA practice tools
+aur GSTR-3B reports, GST reconciliation (GSTR-2A / 2B / IMS), bank statement import (PDF/Excel/CSV, column mapping ke saath), bill photo OCR, Tally direct push aur CA practice tools
 (multi-client dashboard, due-date calendar, 26AS/AIS match) — sab ek hi app me,
 bina monthly subscription ke. Munim ya Vyapar jaisa cloud billing software chahiye
 lekin data apne computer par rakhna hai, to VyparCraft wahi kaam offline karta hai.
@@ -19,7 +18,7 @@ Offline-first · Data aapke apne computer par · Koi monthly fees nahi
 
 [![CI](https://github.com/jairanjeet992-dot/vyparcraft/actions/workflows/ci.yml/badge.svg)](https://github.com/jairanjeet992-dot/vyparcraft/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/Tests-181%20passing-brightgreen)](package.json)
+[![Tests](https://img.shields.io/badge/Tests-299%20passing-brightgreen)](package.json)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6?logo=typescript&logoColor=white)](tsconfig.json)
 [![React 19](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](package.json)
 [![Offline SQLite](https://img.shields.io/badge/Database-Offline%20SQLite-003B57?logo=sqlite&logoColor=white)](server/db.ts)
@@ -66,14 +65,14 @@ Market ke mashhoor software se seedhi tulna (keemat December 2026 ke aas-paas ki
 | **Keemat** | **Free (MIT open-source)** | ₹3,599/saal billing + ₹5,999/saal GST filing alag | ₹4,399/saal | ~₹14,000/saal | ₹22,500 one-time |
 | **Data kahan?** | Aapke computer par, offline | Cloud (unke server par) | Cloud + desktop sync | Cloud | Apne computer par |
 | **GST billing + stock** | ✅ | ✅ | ✅ | ❌ (CA tool hai) | ✅ |
-| **Bank statement import (har bank format)** | ✅ PDF/Excel/CSV, mapping yaad rakhta hai | Bank recon hai | Basic | ✅ | Bank recon hai |
+| **Bank statement import (PDF/Excel/CSV)** | ✅ PDF/Excel/CSV, mapping yaad rakhta hai | Bank recon hai | Basic | ✅ | Bank recon hai |
 | **GST recon 2A/2B/IMS** | ✅ IMS accept/reject suggestion ke saath | ✅ (GST plan me) | Basic | ✅ | ✅ |
 | **Bill photo OCR** | ✅ Review screen ke saath | ✅ AI credits par | ❌ | ✅ | ❌ |
 | **Tally connection** | ✅ XML + direct push | Import | Export | ✅ Direct push | — (khud Tally hai) |
 | **CA tools (multi-client, due dates, notice)** | ✅ | Kuchh | ❌ | ✅ | ❌ |
 | **26AS/AIS match, cash warnings** | ✅ | ❌ | ❌ | Kuchh | ❌ |
 | **Per-company rule ON/OFF** (e-invoice, composition…) | ✅ Backend-enforced | ❌ | ❌ | ❌ | Kuchh |
-| **GST filing seedha portal par** | ❌ JSON export, upload khud | ✅ | ✅ | ✅ | ✅ |
+| **GST filing seedha portal par** | ❌ Sirf summary JSON milta hai (portal-upload wala GSTR JSON nahi); filing portal par khud bharni hogi | ✅ | ✅ | ✅ | ✅ |
 | **Mobile app** | ❌ Abhi nahi (roadmap me hai) | ✅ | ✅ | ✅ | ❌ |
 
 **Seedha matlab:** Roz ke accountant kaam — bank statement, GST recon, bill import,
@@ -93,10 +92,16 @@ wo neeche [Roadmap](#roadmap) me saaf likha hai — koi jhootha daava nahi.
 
 ### 🧾 Billing & GST
 - Sale/Purchase invoice, credit/debit note, estimate, order, challan, recurring invoice
-- CGST/SGST/IGST auto, composition scheme, RCM, TDS/TCS, cess, round-off
+- CGST/SGST/IGST auto, composition scheme, cess, round-off
+- Sabhi 36 states/UT ke GST state codes (Assam, North-East states, Jharkhand, Chhattisgarh samet) aur GSTIN checksum validation
+- RCM purchase par **self-invoice document** banta hai (RCMDOM = unregistered supplier, RCMIMP = import of services); 1 Jan 2027 se turnover ₹5cr se zyada walo ke liye us par **IRN mandatory** hai (Notification 04/2026-CT) — IRP JSON (schema 1.2) export + manual IRN save hota hai, 30-din (Rule 47A) deadline warning ke saath. RCM liability/ITC ki alag posting aur TDS/TCS abhi note-only hain
+- **1 Jan 2027 changes:** e-way bill number 12 ya **14 digit**, consolidated 10 ya **11 digit** dono accept hote hain (GSTN Advisory 687); apni videshi office ko service ab export ho sakti hai (IGST Amendment 2026); GSTR-7A Table 7 invoice-wise working banti hai. MP ke liye alag se koi 1 Jan change nahi hai — central rules hi laagu hain
 - POS billing + 58mm/80mm thermal print, UPI QR ke saath invoice print
 - E-invoice **JSON export** (IRP format) + manual IRN entry — koi nakli IRN nahi banta
-- GSTR-1 / 3B / 4 / 9 taiyaar, JSON export, filing se pehle error checks
+- GSTR-1 / 3B / 4 / 9 summary taiyaar, **summary JSON** export (ye GST portal par upload hone wala JSON nahi hai), filing se pehle error checks — portal par filing khud karni hogi
+- Advance receipt invoice se auto-adjust hoti hai; GSTR-1 Table 11 advance received/adjusted summary me aata hai
+- Credit note ki 30-Nov time limit (s.34(2)), composition limit/inter-state rok, e-invoice ₹5cr mandatory warning, HSN 4/6-digit rule, B2C(L) ₹1 lakh — filing checks me flag hote hain
+- **Seema:** time-of-supply (services advance par tax timing), RCM liability/ITC posting, export LUT/shipping-bill aur place-of-supply ke s.12/13 rules abhi nahi hain — POS state code khud sahi bharna hoga
 
 ### 🔍 GST Reconciliation (2A / 2B / IMS)
 - Portal file (JSON/Excel/CSV, koi bhi column layout) vs books — auto matching
@@ -104,7 +109,7 @@ wo neeche [Roadmap](#roadmap) me saaf likha hai — koi jhootha daava nahi.
 - **IMS mode:** accept / reject / pending suggestion wajah ke saath (portal par change khud karna hota hai)
 - Vendor-wise report, Excel export, vendor ko mismatch email (apne SMTP se)
 
-### 🏦 Bank Statement Import — har bank ka alag format, sab chalega
+### 🏦 Bank Statement Import — PDF/Excel/CSV, column mapping ke saath
 - PDF / Excel / CSV / TSV — password wali PDF bhi (password save nahi hota)
 - Column auto-detect; pehli baar mapping confirm karo, **us bank ka format yaad reh jata hai**
 - Date ke alag style, debit/credit alag ya ek column me Dr/Cr, balance ho ya na ho
@@ -119,12 +124,12 @@ wo neeche [Roadmap](#roadmap) me saaf likha hai — koi jhootha daava nahi.
 
 ### 🔗 Tally & E-Commerce
 - Tally XML export/import (masters + vouchers)
-- **Tally direct push** — TallyPrime khula ho to entry seedha Tally me
-- Amazon / Flipkart / Meesho settlement sheet import
+- **Tally direct push** — TallyPrime khula ho to entry seedha Tally me, duplicate-protection push log ke saath (already pushed voucher dobara nahi jata; fail hua voucher naam aur wajah ke saath dikhta hai)
+- E-commerce settlement sheet import — Amazon / Flipkart / Meesho **style** sheets ke liye generic column mapping hai (platform ka official auto-format nahi); pehli baar column mapping confirm karni padti hai
 
 ### 👔 CA Practice Tools
 - Multi-client dashboard, due-date calendar (GSTR-1/3B, TDS, advance tax…)
-- Document checklist + ek-click WhatsApp reminder (message taiyaar, Send aap dabate ho)
+- Document checklist + WhatsApp reminder **manual** hai — message taiyaar milta hai, Send aapko khud dabana padta hai; auto-send nahi hota
 - GSTR validation checks, notice tracker
 
 ### 🛡️ Smart Checks
@@ -134,8 +139,12 @@ wo neeche [Roadmap](#roadmap) me saaf likha hai — koi jhootha daava nahi.
 
 ### ⚙️ Per-Company Settings
 - Har company ke apne rule: regular/composition/unregistered, e-invoice ON/OFF,
-  e-way bill, TDS/TCS/RCM — backend me enforce hote hain, sirf dikhawa nahi
-- Multi-firm, batch/expiry/serial stock, godown, barcode labels, backup/restore
+  e-way bill — backend me enforce hote hain, sirf dikhawa nahi (TDS/TCS/RCM settings note-only hain, upar dekho)
+- Multi-firm, batch/expiry/serial stock, godown, barcode labels
+- **Backup/restore:** full company backup JSON; restore merge hai (deleted data wapas, duplicate nahi; backup ke baad edit hui row purani value par wapas nahi jati)
+- **Journal + contra voucher** (salary accrual jaise), cheque bounce par linked payment auto-reverse, audit trail band nahi ho sakta (MCA rule)
+- Trial balance / P&L / balance sheet opening balances (bank/cash/stock/party) ke saath milte hain — plug figure nahi, gap ho to difference saaf dikhta hai
+- **Login / multi-user abhi nahi hai** — ye ek local, single-user app hai; staff-wise permission ya alag-alag login nahi milta
 
 ## Source se chalana (sirf developer ke liye)
 
@@ -157,7 +166,7 @@ Phir browser me kholo: **http://localhost:5173**
 | Command | Kaam |
 |---|---|
 | `npm run dev` | App chalao (API + web dono) |
-| `npm test` | 181 tests chalao |
+| `npm test` | 299 tests chalao |
 | `npm run typecheck` | TypeScript check |
 | `npm run build` | Production build (`dist/`) |
 | `npm run electron` | Desktop app chala kar dekho |

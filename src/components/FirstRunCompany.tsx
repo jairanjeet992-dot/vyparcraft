@@ -122,7 +122,7 @@ export function FirstRunCompany({
             <input
               value={gstin}
               onChange={(e) => onGstinChange(e.target.value)}
-              placeholder="15 character, jaise 23ABCDE1234F1Z5"
+              placeholder="15 character, jaise 23AABCE1234F1ZD"
               className={`${inputCls} uppercase tracking-wide`}
             />
           </div>

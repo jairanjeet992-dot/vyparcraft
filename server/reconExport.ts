@@ -28,9 +28,13 @@ export const STATUS_LABEL: Record<ReconStatus, string> = {
   only_in_one_source: 'Only in One Source',
   duplicate: 'Duplicate',
   suggested: 'Suggested Match',
+  ims_rejected: 'IMS Rejected',
 };
 
 export function effectiveStatus(row: ReconRow, manual: ManualOverrides = {}): ReconStatus {
+  // IMS-rejected documents must never become claimable via a manual
+  // override — the portal rejection stands until the supplier re-files.
+  if (row.status === 'ims_rejected') return 'ims_rejected';
   if (manual[row.id] === 'matched') return 'matched';
   if (manual[row.id] === 'unmatched') return 'missing_in_books';
   return row.status;
@@ -74,7 +78,7 @@ export function docRow(row: ReconRow, manual: ManualOverrides = {}): XlsxRow {
     money(row.tax_diff),
     row.date_diff_days ?? 0,
     row.tax_head_diff ? 'Yes' : 'No',
-    row.itc_availability ?? 'hold',
+    st === 'ims_rejected' ? 'not_to_claim' : (row.itc_availability ?? 'hold'),
     row.match_type,
     row.match_score || null,
     p?.ims_action_in_file ?? '',
@@ -206,7 +210,7 @@ export async function buildVendorEmailTemplateXlsx(
     ['Supplier GSTIN', 'Supplier Name', 'Email'],
     ...(vendors.length > 0
       ? vendors.map((v): XlsxRow => [v.supplier_gstin, v.supplier_name, v.email || ''])
-      : [['29AABCN5544K1Z7', 'Sample Traders Pvt Ltd', 'accounts@sampletraders.in']]),
+      : [['29AABCN5544K1Z4', 'Sample Traders Pvt Ltd', 'accounts@sampletraders.in']]),
   ];
   return buildXlsx([{ name: 'Vendor Emails', rows, columnWidths: [20, 32, 34] }]);
 }

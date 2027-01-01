@@ -31,6 +31,7 @@ export interface OcrParsedBill {
   grand_total: number;
   confidence: number;
   items: OcrParsedLine[];
+  warnings: string[];
 }
 
 function decodePdfLiteralString(raw: string): string {
@@ -244,7 +245,7 @@ export function parsePurchaseBillText(rawText: string, engine = 'text-parser'): 
   if (parsedItems.length === 0 && resolvedTotal > 0) {
     parsedItems.push({
       item_name: 'OCR Imported Purchase Item',
-      hsn_sac: '8471',
+      hsn_sac: '',
       qty: 1,
       rate: subtotal || Math.round((resolvedTotal / 1.18) * 100) / 100,
       gst_rate: gstRate,
@@ -274,5 +275,8 @@ export function parsePurchaseBillText(rawText: string, engine = 'text-parser'): 
     grand_total: resolvedTotal,
     confidence: Math.min(100, confidence),
     items: parsedItems,
+    warnings: parsedItems.some((l) => !l.hsn_sac)
+      ? ['HSN/SAC could not be read from the bill — left blank (not guessed). Please fill the correct HSN before posting.']
+      : [],
   };
 }

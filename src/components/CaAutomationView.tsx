@@ -25,7 +25,7 @@ export function CaAutomationView({ company, period, banks, onSwitchCompany, onRe
   const [ledgerRules, setLedgerRules] = useState<LedgerRule[]>([]);
 
   const [bulkCsv, setBulkCsv] = useState(
-    'invoice_no,date,doc_type,party_name,party_gstin,pos,item,hsn,qty,rate,gst_rate\nBULK-2627-101,2026-12-14,sale,Mehta Retail Mart,27AABCM1234K1Z8,,POS Terminal,8471,3,6500,18\nBULK-2627-102,2026-12-14,purchase,Nandi Wholesale Traders,29AABCN5544K1Z7,,Paper Box,4802,20,300,12',
+    'invoice_no,date,doc_type,party_name,party_gstin,pos,item,hsn,qty,rate,gst_rate\nBULK-2627-101,2026-12-14,sale,Mehta Retail Mart,27AABCM1234K1ZM,,POS Terminal,8471,3,6500,18\nBULK-2627-102,2026-12-14,purchase,Nandi Wholesale Traders,29AABCN5544K1Z4,,Paper Box,4802,20,300,12',
   );
   const [bulkResult, setBulkResult] = useState<{ imported: number; skipped: string[] } | null>(null);
 

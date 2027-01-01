@@ -76,7 +76,7 @@ describe('First run: no demo data, create your own company', () => {
 
     const unreg = await apiJson<{ gstin: string; registration_type: string }>('/companies', 'POST', {
       name: 'Chhoti Dukaan',
-      gstin: '23ABCDE1234F1Z5',
+      gstin: '23AABCE1234F1ZD',
       state_code: '23',
       state_name: 'Madhya Pradesh',
       registration_type: 'unregistered',

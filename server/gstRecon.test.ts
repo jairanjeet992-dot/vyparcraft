@@ -17,8 +17,8 @@ import {
 } from './gstRecon.ts';
 import { readXlsxSheets } from './xlsxReader.ts';
 
-const SUP = '29AABCN5544K1Z7';
-const SUP_OTHER_STATE = '27AABCN5544K1Z9'; // same PAN AABCN5544K
+const SUP = '29AABCN5544K1Z4';
+const SUP_OTHER_STATE = '27AABCN5544K1Z8'; // same PAN AABCN5544K
 
 function portal(partial: Partial<ReconDoc>): ReconDoc {
   return makeDoc({ source: 'portal', supplier_gstin: SUP, supplier_name: 'Acme', ...partial });
@@ -78,7 +78,7 @@ describe('import layer', () => {
   it('parses portal GSTR-2B JSON structure', () => {
     const data = {
       data: {
-        gstin: '29AAAPL1234C1Z5',
+        gstin: '29AAAPL1234C1ZA',
         docdata: {
           b2b: [
             {
@@ -99,7 +99,7 @@ describe('import layer', () => {
     };
     const docs = parsePortalJson(data, '2b.json');
     assert.equal(docs.length, 2);
-    assert.equal(docs[0].recipient_gstin, '29AAAPL1234C1Z5');
+    assert.equal(docs[0].recipient_gstin, '29AAAPL1234C1ZA');
     assert.equal(docs[1].doc_type, 'credit_note');
     assert.equal(docs[1].invoice_no, 'CN-1');
   });
@@ -213,9 +213,9 @@ describe('matching tiers', () => {
 
   it('smart checks: wrong recipient GSTIN -> IMS reject', () => {
     const res = reconcile(
-      [portal({ invoice_no: 'W-1', recipient_gstin: '27AAAPL1234C1Z6', taxable_value: 100, igst: 18 })],
+      [portal({ invoice_no: 'W-1', recipient_gstin: '27AAAPL1234C1ZE', taxable_value: 100, igst: 18 })],
       [],
-      { company_gstin: '29AAAPL1234C1Z5' },
+      { company_gstin: '29AAAPL1234C1ZA' },
     );
     assert.equal(res.rows[0].ims.action, 'reject');
     assert.ok(res.rows[0].checks.some((c) => c.includes('not your GSTIN')));
@@ -362,7 +362,7 @@ describe('matching tiers', () => {
   it('stores portal JSON credit notes as negative and keeps debit notes positive', () => {
     const data = {
       data: {
-        gstin: '29AAAPL1234C1Z5',
+        gstin: '29AAAPL1234C1ZA',
         docdata: {
           cdnr: [
             {
@@ -475,7 +475,7 @@ describe('matching tiers', () => {
   it('parses IMS actions from JSON and CSV, suggests actions, and counts accept/reject/pending', () => {
     const imsJson = {
       data: {
-        gstin: '29AAAPL1234C1Z5',
+        gstin: '29AAAPL1234C1ZA',
         docdata: {
           ims: [
             {
@@ -510,7 +510,7 @@ describe('matching tiers', () => {
       books({ invoice_no: 'IMS-1', invoice_date: '2026-12-05', taxable_value: 1000, igst: 180 }),
       books({ invoice_no: 'IMS-2', invoice_date: '2026-12-06', taxable_value: 1800, igst: 324 }),
     ];
-    const res = reconcile(jsonDocs, bookDocs, { mode: 'IMS_vs_PR', company_gstin: '29AAAPL1234C1Z5' });
+    const res = reconcile(jsonDocs, bookDocs, { mode: 'IMS_vs_PR', company_gstin: '29AAAPL1234C1ZA' });
     const r1 = res.rows.find((r) => r.portal?.invoice_no === 'IMS-1');
     const r2 = res.rows.find((r) => r.portal?.invoice_no === 'IMS-2');
     const r3 = res.rows.find((r) => r.portal?.invoice_no === 'IMS-3' && r.status === 'missing_in_books');
@@ -527,5 +527,30 @@ describe('matching tiers', () => {
     assert.equal(res.summary.ims_accept, 1);
     assert.equal(res.summary.ims_reject, 1);
     assert.equal(res.summary.ims_pending, 2);
+  });
+});
+
+describe('ITC time limits (s.16(4) and 180-day rule 37)', () => {
+  it('itcClaimDeadline is 30 Nov following the invoice FY', async () => {
+    const { itcClaimDeadline, itc180DayReversal } = await import('./gstRecon.ts');
+    assert.equal(itcClaimDeadline('2026-12-05'), '2027-11-30');
+    assert.equal(itcClaimDeadline('2027-03-31'), '2027-11-30');
+    assert.equal(itcClaimDeadline('2027-04-01'), '2028-11-30');
+    assert.equal(itcClaimDeadline(''), '');
+    // 180 days from 2026-12-05 is 2027-06-03; unpaid after that = reversal.
+    const due = itc180DayReversal('2026-12-05', '2027-06-04', false);
+    assert.equal(due.reversal_due_date, '2027-06-03');
+    assert.equal(due.days_outstanding, 181);
+    assert.equal(due.reversal_required, true);
+    assert.equal(itc180DayReversal('2026-12-05', '2027-06-03', false).reversal_required, false);
+    assert.equal(itc180DayReversal('2026-12-05', '2027-12-01', true).reversal_required, false);
+  });
+
+  it('reconcile warns when s.16(4) ITC deadline has passed for the period', () => {
+    const old = portal({ invoice_no: 'OLD-1', invoice_date: '2025-06-10', taxable_value: 10000, igst: 1800 });
+    const late = reconcile([old], [], { period_to: '2026-12' });
+    assert.ok(late.rows[0].checks.some((c) => /16\(4\)/.test(c)), late.rows[0].checks.join('; '));
+    const inTime = reconcile([old], [], { period_to: '2026-11' });
+    assert.ok(!inTime.rows[0].checks.some((c) => /16\(4\)/.test(c)));
   });
 });

@@ -25,7 +25,7 @@ before(async () => {
   const created = await fetch(baseUrl + '/companies', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: 'E2E Test Company', gstin: '29AABCE1234K1Z5', state_code: '29', state_name: 'Karnataka', registration_type: 'regular', fy_start: '2026-04-01', address: '100 Test Road, Bengaluru 560001', phone: '9000000001' }),
+    body: JSON.stringify({ name: 'E2E Test Company', gstin: '29AABCE1234K1ZQ', state_code: '29', state_name: 'Karnataka', registration_type: 'regular', fy_start: '2026-04-01', address: '100 Test Road, Bengaluru 560001', phone: '9000000001' }),
   });
   if (!created.ok) throw new Error('e2e company create failed: ' + created.status);
 });
@@ -65,7 +65,7 @@ describe('VyparCraft Full Feature E2E Suite', () => {
       company_id: cid,
       name: 'E2E Buyer Pvt Ltd',
       type: 'customer',
-      gstin: '27AABCE1234K1Z5',
+      gstin: '27AABCE1234K1ZU',
       gst_treatment: 'registered',
       state_code: '27',
       state_name: 'Maharashtra',
@@ -191,7 +191,7 @@ describe('VyparCraft Full Feature E2E Suite', () => {
     assert.equal((await apiJson('/manufacturing', 'POST', { company_id: cid, finished_item_id: itemRes.data.id, finished_qty: 1, raw_item_id: rawItem.data.id, raw_qty: 1 })).status, 201);
 
     // 5. PDF OCR Parse
-    const pdfStream = 'BT\n(TAX INVOICE) Tj\n(GSTIN: 27AABCE1234K1Z5) Tj\n(Invoice No: E2E-PDF-7) Tj\n(Grand Total: 2360.00) Tj\nET';
+    const pdfStream = 'BT\n(TAX INVOICE) Tj\n(GSTIN: 27AABCE1234K1ZU) Tj\n(Invoice No: E2E-PDF-7) Tj\n(Grand Total: 2360.00) Tj\nET';
     const comp = zlib.deflateSync(Buffer.from(pdfStream, 'latin1'));
     const pdf = Buffer.concat([Buffer.from(`%PDF-1.4\n<< /Length ${comp.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'), comp, Buffer.from('\nendstream\n%%EOF', 'latin1')]);
     const ocr = await apiJson<{ engine: string; invoice_no: string }>('/ocr/parse-file', 'POST', {
@@ -201,10 +201,12 @@ describe('VyparCraft Full Feature E2E Suite', () => {
     assert.equal(ocr.data.engine, 'pdf-stream');
     assert.equal(ocr.data.invoice_no, 'E2E-PDF-7');
 
-    // 6. Financial Reports (Balanced Balance Sheet & Trial Balance + HSN & Tax Rate Summary)
+    // 6. Financial Reports (Balance Sheet & Trial Balance report their real
+    // difference/balanced flag — no plug figure forces them to tally)
     const fin = await apiJson<{
-      balance_sheet: { assets: { total: number }; liabilities: { total: number } };
+      balance_sheet: { assets: { total: number }; liabilities: { total: number; opening_capital: number }; difference: number; balanced: boolean };
       trial_balance: Array<{ debit: number; credit: number }>;
+      trial_balance_summary: { total_debit: number; total_credit: number; difference: number; balanced: boolean };
       party_wise_pnl: unknown[];
       item_wise_pnl: unknown[];
       discount_summary: unknown[];
@@ -213,10 +215,16 @@ describe('VyparCraft Full Feature E2E Suite', () => {
       tax_rate_summary: unknown[];
     }>(`/reports/financial?companyId=${cid}`);
     assert.equal(fin.status, 200);
-    assert.equal(fin.data.balance_sheet.assets.total, fin.data.balance_sheet.liabilities.total);
+    const bsDiff = Math.round((fin.data.balance_sheet.assets.total - fin.data.balance_sheet.liabilities.total) * 100) / 100;
+    assert.equal(fin.data.balance_sheet.difference, bsDiff);
+    assert.equal(fin.data.balance_sheet.balanced, Math.abs(bsDiff) <= 0.01);
+    assert.equal(fin.data.balance_sheet.liabilities.opening_capital, 505000, 'opening capital = opening bank 50000 + opening stock 455000, not a plug');
     const tbDeb = Math.round(fin.data.trial_balance.reduce((s, r) => s + r.debit, 0) * 100) / 100;
     const tbCred = Math.round(fin.data.trial_balance.reduce((s, r) => s + r.credit, 0) * 100) / 100;
-    assert.equal(tbDeb, tbCred);
+    assert.equal(fin.data.trial_balance_summary.total_debit, tbDeb);
+    assert.equal(fin.data.trial_balance_summary.total_credit, tbCred);
+    assert.equal(fin.data.trial_balance_summary.difference, Math.round((tbDeb - tbCred) * 100) / 100);
+    assert.equal(fin.data.trial_balance_summary.balanced, Math.abs(tbDeb - tbCred) <= 0.01);
     assert.ok(fin.data.party_wise_pnl.length >= 1);
     assert.ok(fin.data.item_wise_pnl.length >= 1);
     assert.ok(fin.data.discount_summary.length >= 1);
@@ -371,7 +379,7 @@ describe('VyparCraft Full Feature E2E Suite', () => {
 
     // 9. Close-Book Lock enforcement
     await apiJson(`/companies/${cid}`, 'PUT', {
-      name: 'Locked Co', gstin: '29ABCDE1234F1Z5', state_code: '29', state_name: 'Karnataka',
+      name: 'Locked Co', gstin: '29AABCE1234F1Z1', state_code: '29', state_name: 'Karnataka',
       tax_regime: 'regular', books_locked_until: '2026-12-31', address: '',
     });
     const lockedRes = await apiJson<{ error: string }>('/expenses', 'POST', {
@@ -392,14 +400,14 @@ describe('VyparCraft Full Feature E2E Suite', () => {
         tolerance: 10,
         strip_fy_suffix: true,
         gstr2a_docs: [
-          { source: 'gstr2a', supplier_gstin: '29AABCN5544K1Z7', supplier_name: 'Acme', invoice_no: 'INV/2026-27/001', invoice_date: '2026-12-05', taxable_value: 1000, cgst: 90, sgst: 90 },
-          { source: 'gstr2a', supplier_gstin: '29AABCN5544K1Z7', supplier_name: 'Acme', invoice_no: 'ONLY-2A', invoice_date: '2026-12-07', taxable_value: 500, igst: 90 },
+          { source: 'gstr2a', supplier_gstin: '29AABCN5544K1Z4', supplier_name: 'Acme', invoice_no: 'INV/2026-27/001', invoice_date: '2026-12-05', taxable_value: 1000, cgst: 90, sgst: 90 },
+          { source: 'gstr2a', supplier_gstin: '29AABCN5544K1Z4', supplier_name: 'Acme', invoice_no: 'ONLY-2A', invoice_date: '2026-12-07', taxable_value: 500, igst: 90 },
         ],
         gstr2b_docs: [
-          { source: 'gstr2b', supplier_gstin: '29AABCN5544K1Z7', supplier_name: 'Acme', invoice_no: 'INV/2026-27/001', invoice_date: '2026-12-05', taxable_value: 1000, cgst: 90, sgst: 90 },
+          { source: 'gstr2b', supplier_gstin: '29AABCN5544K1Z4', supplier_name: 'Acme', invoice_no: 'INV/2026-27/001', invoice_date: '2026-12-05', taxable_value: 1000, cgst: 90, sgst: 90 },
         ],
         book_docs: [
-          { source: 'books', supplier_gstin: '29AABCN5544K1Z7', supplier_name: 'Acme', invoice_no: 'inv-1', invoice_date: '2026-12-05', taxable_value: 1000, cgst: 90, sgst: 90 },
+          { source: 'books', supplier_gstin: '29AABCN5544K1Z4', supplier_name: 'Acme', invoice_no: 'inv-1', invoice_date: '2026-12-05', taxable_value: 1000, cgst: 90, sgst: 90 },
         ],
       },
     );
@@ -410,7 +418,7 @@ describe('VyparCraft Full Feature E2E Suite', () => {
     const tplRes = await fetch(`${baseUrl}/gst-recon/vendor-emails/template.xlsx`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ vendors: [{ supplier_gstin: '29AABCN5544K1Z7', supplier_name: 'Acme' }] }),
+      body: JSON.stringify({ vendors: [{ supplier_gstin: '29AABCN5544K1Z4', supplier_name: 'Acme' }] }),
     });
     assert.equal(tplRes.status, 200);
     const tplBytes = new Uint8Array(await tplRes.arrayBuffer());
@@ -422,7 +430,7 @@ describe('VyparCraft Full Feature E2E Suite', () => {
       {
         company_id: cid,
         entries: [
-          { supplier_gstin: '29AABCN5544K1Z7', email: 'ap@acme.in' },
+          { supplier_gstin: '29AABCN5544K1Z4', email: 'ap@acme.in' },
           { supplier_gstin: '29BAD', email: 'not-an-email' },
         ],
       },
@@ -430,11 +438,11 @@ describe('VyparCraft Full Feature E2E Suite', () => {
     assert.equal(impRes.status, 200);
     assert.equal(impRes.data.imported, 1);
     assert.equal(impRes.data.skipped, 1);
-    assert.equal(impRes.data.vendor_emails['29AABCN5544K1Z7'], 'ap@acme.in');
+    assert.equal(impRes.data.vendor_emails['29AABCN5544K1Z4'], 'ap@acme.in');
 
     // 11. Vendor email safety helpers (batching, 3-10s random delay, filename sanitization)
     const { randomEmailDelayMs, sanitizeAttachmentGstin, sendVendorEmailsInBatches } = await import('./index.ts');
-    assert.equal(sanitizeAttachmentGstin('29AABCN5544K1Z7'), '29AABCN5544K1Z7');
+    assert.equal(sanitizeAttachmentGstin('29AABCN5544K1Z4'), '29AABCN5544K1Z4');
     assert.equal(sanitizeAttachmentGstin('../29ABC\r\n"evil/\\name'), '29ABC_evil_name');
     assert.equal(sanitizeAttachmentGstin('   ///   '), 'vendor');
     for (let i = 0; i < 20; i++) {
@@ -484,7 +492,7 @@ describe('VyparCraft Full Feature E2E Suite', () => {
     // Composition company forces einvoice_enabled off & blocks JSON export
     const compCo = await apiJson<{ id: number; einvoice_enabled: number; tax_regime: string }>('/companies', 'POST', {
       name: 'Comp Bakery',
-      gstin: '29AABCB1111F1Z5',
+      gstin: '29AABCB1111F1ZC',
       state_code: '29',
       registration_type: 'composition',
       composition_rate: 5,
@@ -555,8 +563,9 @@ describe('VyparCraft Full Feature E2E Suite', () => {
     assert.equal(unregCo.status, 201);
     assert.equal(unregCo.data.gstin, '');
 
-    // Disabling audit_logging_enabled stops new audit log entries
-    await apiJson(`/companies/${unregCo.data.id}`, 'PUT', { audit_logging_enabled: false });
+    // Audit trail cannot be disabled (MCA rule): attempt is ignored, entries keep logging
+    const disableAttempt = await apiJson<{ audit_logging_enabled: number }>(`/companies/${unregCo.data.id}`, 'PUT', { audit_logging_enabled: false });
+    assert.equal(disableAttempt.data.audit_logging_enabled, 1);
     const beforeTrails = await apiJson<Array<{ id: number }>>(`/audit-trails?companyId=${unregCo.data.id}`);
     await apiJson('/parties', 'POST', {
       company_id: unregCo.data.id,
@@ -565,7 +574,7 @@ describe('VyparCraft Full Feature E2E Suite', () => {
       state_code: '29',
     });
     const afterTrails = await apiJson<Array<{ id: number }>>(`/audit-trails?companyId=${unregCo.data.id}`);
-    assert.equal(afterTrails.data.length, beforeTrails.data.length);
+    assert.ok(afterTrails.data.length > beforeTrails.data.length);
   });
 
   it('settings bugfixes: no GST leak on estimate-convert/bulk/recurring/debit-note, IRN lock, negative stock on all paths', async () => {
@@ -657,13 +666,13 @@ describe('VyparCraft Full Feature E2E Suite', () => {
 
     // --- IRN lock: manual IRN validation, duplicate check, cancel reject ---
     const reg = await apiJson<{ id: number }>('/companies', 'POST', {
-      name: 'IRN Lock Co', gstin: '29AABCI1234F1Z5', state_code: '29', registration_type: 'regular',
+      name: 'IRN Lock Co', gstin: '29AABCI1234F1ZX', state_code: '29', registration_type: 'regular',
       einvoice_enabled: true, address: 'Bengaluru 560001',
     });
     assert.equal(reg.status, 201);
     const rid = reg.data.id;
     const rParty = await apiJson<{ id: number }>('/parties', 'POST', {
-      company_id: rid, name: 'B2B Buyer', type: 'customer', gstin: '27AABCB1234K1Z5',
+      company_id: rid, name: 'B2B Buyer', type: 'customer', gstin: '27AABCB1234K1ZX',
       gst_treatment: 'registered', state_code: '27', address: 'Mumbai 400001',
     });
     const mkInv = async (no: string) =>
@@ -708,7 +717,7 @@ describe('VyparCraft Full Feature E2E Suite', () => {
       company_id: rid, name: 'Return Widget', hsn_sac: '8471', sale_price: 200, purchase_price: 100, gst_rate: 18, stock_qty: 0,
     });
     const supplier = await apiJson<{ id: number }>('/parties', 'POST', {
-      company_id: rid, name: 'Widget Supplier', type: 'supplier', gstin: '29AABCS9999F1Z5', gst_treatment: 'registered', state_code: '29',
+      company_id: rid, name: 'Widget Supplier', type: 'supplier', gstin: '29AABCS9999F1ZJ', gst_treatment: 'registered', state_code: '29',
     });
     const pur = await apiJson<{ id: number }>('/invoices', 'POST', {
       company_id: rid, invoice_no: 'PUR-RET-1', doc_type: 'purchase', invoice_date: '2026-12-15',

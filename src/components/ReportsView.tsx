@@ -716,6 +716,14 @@ export function ReportsView({
               <div className="flex justify-between"><span>Opening Capital / Equity</span><span>{formatINR(data.balance_sheet.liabilities.opening_capital)}</span></div>
               <div className="flex justify-between font-bold border-t pt-2"><span>Total Liabilities &amp; Equity</span><span>{formatINR(data.balance_sheet.liabilities.total)}</span></div>
             </div>
+            {!data.balance_sheet.balanced && (
+              <div className="md:col-span-2 bg-amber-50 border border-amber-200 text-amber-800 rounded-xl px-4 py-3">
+                Balance sheet difference: {formatINR(data.balance_sheet.difference)} (Assets − Liabilities). Opening capital is shown as {formatINR(data.balance_sheet.liabilities.opening_capital)} because no capital balance is recorded in the books — the difference is NOT hidden inside a plug figure. Record opening balances / capital to make both sides tally.
+              </div>
+            )}
+            {data.balance_sheet.balanced && (
+              <div className="md:col-span-2 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl px-4 py-3">Balance sheet tallies (difference {formatINR(data.balance_sheet.difference)}).</div>
+            )}
           </div>
         )}
 
@@ -729,6 +737,9 @@ export function ReportsView({
                 {data.trial_balance.filter((r) => matches(r.account)).map((r, i) => (
                   <tr key={i}><td className="px-4 py-3 font-medium">{r.account}</td><td className="px-4 py-3 text-right">{r.debit ? formatINR(r.debit) : '—'}</td><td className="px-4 py-3 text-right">{r.credit ? formatINR(r.credit) : '—'}</td></tr>
                 ))}
+                {data.trial_balance_summary && (
+                  <tr className="font-bold bg-slate-50"><td className="px-4 py-3">Total{data.trial_balance_summary.balanced ? ' (tallied)' : ` — difference ${formatINR(data.trial_balance_summary.difference)} (no plug figure; opening capital / opening balances are not recorded)`}</td><td className="px-4 py-3 text-right">{formatINR(data.trial_balance_summary.total_debit)}</td><td className="px-4 py-3 text-right">{formatINR(data.trial_balance_summary.total_credit)}</td></tr>
+                )}
               </tbody>
             </table>
           </div>

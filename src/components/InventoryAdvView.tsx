@@ -44,7 +44,7 @@ export function InventoryAdvView({
   const [rawQty, setRawQty] = useState('2');
 
   const [ocrText, setOcrText] = useState(
-    'TAX INVOICE\nNandi Wholesale Traders\nGSTIN: 29AABCN5544K1Z7\nInvoice No: PUR-OCR-882\nDate: 14/12/2026\n1. Thermal POS Printer | 8443 | 2 | 4800 | 18% | 11328\nGrand Total: Rs. 11328.00',
+    'TAX INVOICE\nNandi Wholesale Traders\nGSTIN: 29AABCN5544K1Z4\nInvoice No: PUR-OCR-882\nDate: 14/12/2026\n1. Thermal POS Printer | 8443 | 2 | 4800 | 18% | 11328\nGrand Total: Rs. 11328.00',
   );
   const [ocrResult, setOcrResult] = useState<OcrParsedBill | null>(null);
   const [ocrPartyId, setOcrPartyId] = useState<number>(parties[0]?.id ?? 0);

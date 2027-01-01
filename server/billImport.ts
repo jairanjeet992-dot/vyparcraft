@@ -265,15 +265,42 @@ export function rowsToRegisterBills(
     let gstRate = cellNum(get(row, 'gst_rate'));
     if (gstRate !== null && gstRate > 0 && gstRate < 1) gstRate = round2(gstRate * 100); // 0.18 -> 18
     if (gstRate === null && taxFromFile !== null && taxable > 0) {
+      // Rate is arithmetic from the file's own tax amounts, not a guess.
       gstRate = round2((taxFromFile / taxable) * 100);
     }
+    // Never silently invent 18%: an unknown rate stays 0 and the bill is
+    // held unselected until the user fills the real rate. An explicit
+    // caller-chosen default is the only exception.
+    let gstRateUnknown = false;
     if (gstRate === null) {
-      gstRate = opts.defaultGstRate ?? 18;
-      if (taxable > 0) warnings.push(`GST rate not in file — assumed ${gstRate}% (please check)`);
+      if (opts.defaultGstRate !== undefined && opts.defaultGstRate !== null) {
+        gstRate = opts.defaultGstRate;
+        if (taxable > 0 || totalCell !== null) {
+          warnings.push(`GST rate not in file — using the default ${gstRate}% you chose (please check)`);
+        }
+      } else {
+        gstRate = 0;
+        gstRateUnknown = taxable > 0 || totalCell !== null;
+        if (gstRateUnknown) {
+          warnings.push('GST rate not in file — left at 0% (not assumed). Please fill the correct GST rate before posting.');
+        }
+      }
     }
 
     if (taxable === 0 && totalCell !== null) {
-      taxable = round2(Math.abs(totalCell) / (1 + gstRate / 100));
+      if (taxFromFile !== null) {
+        taxable = round2(Math.abs(totalCell) - taxFromFile);
+        if (gstRateUnknown && taxable > 0) {
+          gstRate = round2((taxFromFile / taxable) * 100);
+          gstRateUnknown = false;
+          // Rate now derived from the file's tax amounts; drop the stale warning.
+          for (let w = warnings.length - 1; w >= 0; w--) {
+            if (warnings[w].includes('GST rate not in file')) warnings.splice(w, 1);
+          }
+        }
+      } else {
+        taxable = round2(Math.abs(totalCell) / (1 + gstRate / 100));
+      }
       rate = round2(taxable / qty);
       warnings.push('Only the total was in the file — taxable value worked back from it (please check)');
     }
@@ -301,12 +328,15 @@ export function rowsToRegisterBills(
       warnings.push(`File total ₹${Math.abs(totalCell)} does not match taxable + tax ₹${grand}`);
     }
     const hsn = get(row, 'hsn_sac').replace(/[^0-9]/g, '');
-    if (!hsn) warnings.push('HSN/SAC is missing');
+    if (!hsn) warnings.push('HSN/SAC is missing — left blank (not guessed). Please fill it before posting.');
     else if (hsn.length < 4) warnings.push(`HSN/SAC "${hsn}" is shorter than 4 digits`);
+    // Hard flag: unknown GST rate or missing HSN must be filled by the user,
+    // so the bill starts unselected instead of posting guessed values.
+    const needsReview = gstRateUnknown || !hsn;
 
     const line: RegisterLine = {
       item_name: get(row, 'item_name') || 'Goods / Service',
-      hsn_sac: hsn || '8471',
+      hsn_sac: hsn,
       qty,
       rate: round2(rate),
       discount_pct: discountPct,
@@ -325,6 +355,7 @@ export function rowsToRegisterBills(
       existing.grand_total = round2(existing.taxable_total + existing.cgst + existing.sgst + existing.igst);
       if (totalCell !== null) existing.stated_total = round2((existing.stated_total ?? 0) + Math.abs(totalCell));
       for (const w of warnings) if (!existing.warnings.includes(w)) existing.warnings.push(w);
+      if (needsReview) existing.selected = false;
       continue;
     }
 
@@ -346,7 +377,7 @@ export function rowsToRegisterBills(
       warnings,
       duplicate: null,
       two_b_hint: 'na',
-      selected: true,
+      selected: !needsReview,
     };
     bills.push(bill);
     if (invoiceNo) byKey.set(key, bill);
@@ -363,40 +394,106 @@ export interface ExistingInvoiceLite {
   grand_total: number;
 }
 
-/** Flag bills already in books, and bills repeated inside the same file. */
+function normalizePartyNameKey(name: string): string {
+  return String(name ?? '')
+    .toLowerCase()
+    .replace(/\b(m\/s|ms|mr|mrs|pvt|private|ltd|limited|llp|huf|co|company|and|&)\b/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Same supplier? GSTIN decides when both sides have one (two branches with
+ * the same name are different suppliers); otherwise the party name must
+ * match. No identity on a side = cannot call it the same supplier.
+ */
+function sameSupplier(
+  a: { party_name: string; party_gstin: string },
+  b: { party_name: string; party_gstin: string },
+): boolean {
+  const ga = (a.party_gstin || '').trim().toUpperCase();
+  const gb = (b.party_gstin || '').trim().toUpperCase();
+  if (ga && gb) return ga === gb;
+  const na = normalizePartyNameKey(a.party_name);
+  const nb = normalizePartyNameKey(b.party_name);
+  return na !== '' && na === nb;
+}
+
+/**
+ * Flag bills already in books, and bills repeated inside the same file.
+ *
+ * A bill is a hard duplicate only when supplier + invoice number + date +
+ * amount ALL agree. Invoice "001" from two different suppliers is two
+ * different bills and both must import. Same supplier + same number but a
+ * different date/amount is only a warning (number reuse or a repeat —
+ * the user decides), never an automatic block.
+ */
 export function markRegisterDuplicates(bills: RegisterBill[], existing: ExistingInvoiceLite[]): void {
-  const seenInFile = new Map<string, RegisterBill>();
+  const earlierInFile: RegisterBill[] = [];
   for (const bill of bills) {
-    const noKey = `${bill.doc_type}|${normalizeInvoiceNo(bill.invoice_no)}`;
     if (bill.invoice_no) {
-      const inBooks = existing.find(
-        (e) => e.doc_type === bill.doc_type && normalizeInvoiceNo(e.invoice_no) === normalizeInvoiceNo(bill.invoice_no),
-      );
-      if (inBooks) {
-        bill.duplicate = `Already in books as ${inBooks.invoice_no} (${inBooks.party_name}, ₹${inBooks.grand_total})`;
-        bill.selected = false;
-        continue;
-      }
-      const earlier = seenInFile.get(noKey);
-      if (earlier && earlier !== bill) {
-        bill.duplicate = `Same invoice number appears again in this file (row ${earlier.row_no})`;
-        bill.selected = false;
-        continue;
-      }
-      seenInFile.set(noKey, bill);
-    }
-    // Same supplier + same amount + same date under a different number: possible duplicate.
-    if (bill.party_gstin) {
-      const twin = existing.find(
+      const sameNumberInBooks = existing.filter(
         (e) =>
           e.doc_type === bill.doc_type &&
-          e.party_gstin === bill.party_gstin &&
-          e.invoice_date === bill.invoice_date &&
-          Math.abs(e.grand_total - bill.grand_total) <= 1 &&
-          normalizeInvoiceNo(e.invoice_no) !== normalizeInvoiceNo(bill.invoice_no),
+          normalizeInvoiceNo(e.invoice_no) === normalizeInvoiceNo(bill.invoice_no) &&
+          sameSupplier(bill, e),
       );
-      if (twin) bill.warnings.push(`Possible duplicate: books already have ${twin.invoice_no} from this party for ₹${twin.grand_total} on the same date`);
+      const inBooks = sameNumberInBooks.find(
+        (e) =>
+          bill.invoice_date !== '' &&
+          e.invoice_date === bill.invoice_date &&
+          Math.abs(e.grand_total - bill.grand_total) <= 1,
+      );
+      if (inBooks) {
+        bill.duplicate = `Already in books as ${inBooks.invoice_no} (${inBooks.party_name}, ${inBooks.invoice_date}, ₹${inBooks.grand_total})`;
+        bill.selected = false;
+        earlierInFile.push(bill);
+        continue;
+      }
+      if (sameNumberInBooks.length > 0) {
+        const e = sameNumberInBooks[0];
+        bill.warnings.push(
+          `Possible duplicate: books already have invoice ${e.invoice_no} from this supplier (${e.invoice_date || 'no date'}, ₹${e.grand_total}) — date/amount differs from this bill, please check it is not a repeat`,
+        );
+      }
+
+      const sameNumberEarlier = earlierInFile.filter(
+        (e) =>
+          e.doc_type === bill.doc_type &&
+          normalizeInvoiceNo(e.invoice_no) === normalizeInvoiceNo(bill.invoice_no) &&
+          sameSupplier(bill, e),
+      );
+      const earlier = sameNumberEarlier.find(
+        (e) =>
+          bill.invoice_date !== '' &&
+          e.invoice_date === bill.invoice_date &&
+          Math.abs(e.grand_total - bill.grand_total) <= 1,
+      );
+      if (earlier) {
+        bill.duplicate = `Same supplier, invoice number, date and amount appears again in this file (row ${earlier.row_no})`;
+        bill.selected = false;
+        earlierInFile.push(bill);
+        continue;
+      }
+      if (sameNumberEarlier.length > 0) {
+        bill.warnings.push(
+          `Possible duplicate: invoice ${bill.invoice_no} from this supplier appears again in this file (row ${sameNumberEarlier[0].row_no}) with a different date/amount — please check it is not a repeat`,
+        );
+      }
+      earlierInFile.push(bill);
     }
+    // Same supplier + same amount + same date under a different number: possible duplicate.
+    const twin = existing.find(
+      (e) =>
+        e.doc_type === bill.doc_type &&
+        sameSupplier(bill, e) &&
+        bill.invoice_date !== '' &&
+        e.invoice_date === bill.invoice_date &&
+        Math.abs(e.grand_total - bill.grand_total) <= 1 &&
+        normalizeInvoiceNo(e.invoice_no) !== normalizeInvoiceNo(bill.invoice_no),
+    );
+    if (twin) bill.warnings.push(`Possible duplicate: books already have ${twin.invoice_no} from this party for ₹${twin.grand_total} on the same date`);
   }
 }
 

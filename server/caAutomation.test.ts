@@ -20,7 +20,7 @@ describe('CA Automation & Scrutiny Engine', () => {
 
   it('parses bulk invoice CSV rows with GSTIN state code fallback', () => {
     const csv = `invoice_no,date,doc_type,party_name,party_gstin,pos,item,hsn,qty,rate,gst_rate
-BULK-001,2026-12-10,sale,Demo Buyer,27AABCS8765M1Z9,,Thermal Printer,8443,2,5000,18`;
+BULK-001,2026-12-10,sale,Demo Buyer,27AABCS8765M1ZM,,Thermal Printer,8443,2,5000,18`;
     const rows = parseBulkInvoiceCsv(csv, '29');
     assert.equal(rows.length, 1);
     assert.equal(rows[0].place_of_supply, '27');
@@ -29,13 +29,13 @@ BULK-001,2026-12-10,sale,Demo Buyer,27AABCS8765M1Z9,,Thermal Printer,8443,2,5000
   });
 
   it('flags place-of-supply tax mismatch and missing E-Way Bill in GST Scrutiny', () => {
-    const company = { id: 1, name: 'Demo', gstin: '29AABCA0000A1Z5', state_code: '29', tax_regime: 'regular' } as Company;
+    const company = { id: 1, name: 'Demo', gstin: '29AABCA0000A1ZT', state_code: '29', tax_regime: 'regular' } as Company;
     const badInv = {
       id: 1, company_id: 1, invoice_no: 'INV-BAD', doc_type: 'sale', invoice_date: '2026-12-10',
       party_id: 1, place_of_supply: '27', is_interstate: 1, subtotal: 60000,
       cgst_total: 5400, sgst_total: 5400, igst_total: 0, cess_total: 0,
       round_off: 0, grand_total: 70800, status: 'posted', irn: null, ack_no: null, eway_bill_no: null, notes: '', created_at: '',
-      party: { id: 1, name: 'Interstate Buyer', gst_treatment: 'registered', gstin: '27AABCS8765M1Z9' } as Party,
+      party: { id: 1, name: 'Interstate Buyer', gst_treatment: 'registered', gstin: '27AABCS8765M1ZM' } as Party,
       items: [{ id: 1, invoice_id: 1, item_name: 'POS', hsn_sac: '8443', qty: 10, rate: 6000, discount_pct: 0, taxable_value: 60000, gst_rate: 18, cgst: 5400, sgst: 5400, igst: 0, cess: 0, line_total: 70800 }] as InvoiceItem[],
     } as Invoice & { party?: Party; items: InvoiceItem[] };
 
@@ -101,11 +101,11 @@ BULK-001,2026-12-10,sale,Demo Buyer,27AABCS8765M1Z9,,Thermal Printer,8443,2,5000
       party_id: 1, place_of_supply: '29', is_interstate: 0, subtotal: 40000,
       cgst_total: 3600, sgst_total: 3600, igst_total: 0, cess_total: 0,
       round_off: 0, grand_total: 47200, status: 'posted', irn: null, ack_no: null, eway_bill_no: null, notes: '', created_at: '',
-      party: { id: 1, name: 'Buyer', gst_treatment: 'registered', gstin: '29AABCS8765M1Z9' } as Party,
+      party: { id: 1, name: 'Buyer', gst_treatment: 'registered', gstin: '29AABCS8765M1ZI' } as Party,
       items: [{ id: 1, invoice_id: 2, item_name: 'POS', hsn_sac: '8443', qty: 1, rate: 40000, discount_pct: 0, taxable_value: 40000, gst_rate: 18, cgst: 3600, sgst: 3600, igst: 0, cess: 0, line_total: 47200 }] as InvoiceItem[],
     } as Invoice & { party?: Party; items: InvoiceItem[] };
 
-    const compOff = { id: 1, name: 'Off Co', gstin: '29AABCA0000A1Z5', state_code: '29', tax_regime: 'regular', registration_type: 'regular', einvoice_enabled: 0, eway_enabled: 0, eway_threshold: 30000 } as Company;
+    const compOff = { id: 1, name: 'Off Co', gstin: '29AABCA0000A1ZT', state_code: '29', tax_regime: 'regular', registration_type: 'regular', einvoice_enabled: 0, eway_enabled: 0, eway_threshold: 30000 } as Company;
     const resOff = runGstScrutiny(compOff, [b2bInv]);
     assert.equal(resOff.checks.some((c) => c.code === 'B2B_IRN'), false);
     assert.equal(resOff.checks.some((c) => c.code === 'EWB_REQ'), false);

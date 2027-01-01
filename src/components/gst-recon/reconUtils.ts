@@ -75,6 +75,7 @@ export const STATUS_LABEL: Record<ReconStatus, string> = {
   only_in_one_source: 'Only in 1 source',
   duplicate: 'Duplicate',
   suggested: 'Suggested match',
+  ims_rejected: 'IMS rejected',
 };
 
 export const STATUS_CLASS: Record<ReconStatus, string> = {
@@ -88,6 +89,7 @@ export const STATUS_CLASS: Record<ReconStatus, string> = {
   only_in_one_source: 'bg-fuchsia-50 text-fuchsia-700 border-fuchsia-200',
   duplicate: 'bg-purple-50 text-purple-700 border-purple-200',
   suggested: 'bg-blue-50 text-blue-700 border-blue-200',
+  ims_rejected: 'bg-rose-100 text-rose-800 border-rose-300',
 };
 
 export const ITC_LABEL: Record<ItcAvailability, string> = {
@@ -206,17 +208,17 @@ export async function parseUploadedReconFile(file: File, source: ReconSource): P
 }
 
 /** Rich sample data demonstrating every reconciliation category and smart check. */
-export function buildSampleReconData(period: string, companyGstin = '29AAAPL1234C1Z5'): {
+export function buildSampleReconData(period: string, companyGstin = '29AAAPL1234C1ZA'): {
   portal2B: LoadedFile;
   portal2A: LoadedFile;
   books: LoadedFile;
 } {
   const ym = (period || '2026-12').slice(0, 7);
-  const acme = '29AABCN5544K1Z7';
-  const acmeMh = '27AABCN5544K1Z9'; // Same PAN as acme
-  const sharma = '27AAKCS1234F1Z2';
-  const kiran = '29AABCK7788M1Z1';
-  const metro = '07AABCM9900P1Z4';
+  const acme = '29AABCN5544K1Z4';
+  const acmeMh = '27AABCN5544K1Z8'; // Same PAN as acme
+  const sharma = '27AAKCS1234F1ZI';
+  const kiran = '29AABCK7788M1ZL';
+  const metro = '07AABCM9900P1Z1';
 
   const portal2BDocs: ReconDoc[] = [
     // 1. Clean exact match (invoice format differs: slashes + leading zero + FY suffix)

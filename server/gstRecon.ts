@@ -23,6 +23,7 @@ export type ReconStatus =
   | 'missing_in_portal'
   | 'only_in_one_source'
   | 'duplicate'
+  | 'ims_rejected'
   | 'suggested';
 
 export type ItcAvailability = 'claimable' | 'hold' | 'not_to_claim' | 'na';
@@ -96,6 +97,7 @@ export interface ReconSummary {
   missing_in_portal: number;
   only_in_one_source: number;
   duplicate: number;
+  ims_rejected: number;
   suggested: number;
   credit_debit_notes: number;
   match_pct: number;
@@ -296,6 +298,49 @@ function iso(y: number, mo: number, d: number): string {
 
 export function periodOf(isoDate: string): string {
   return /^\d{4}-\d{2}/.test(isoDate) ? isoDate.slice(0, 7) : '';
+}
+
+/**
+ * Last date ITC may be claimed for an invoice/debit note (CGST s.16(4)):
+ * 30 November following the end of the financial year of the document
+ * (or the annual-return furnishing date, if earlier — not modelled).
+ * Returns '' when the document date is missing/unparseable.
+ */
+export function itcClaimDeadline(invoiceDate: string): string {
+  const m = String(invoiceDate ?? '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return '';
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  if (month < 1 || month > 12) return '';
+  const fyEndYear = month >= 4 ? year + 1 : year;
+  return `${fyEndYear}-11-30`;
+}
+
+/**
+ * Rule 37 (CGST s.16 second proviso): if the recipient does not pay the
+ * supplier within 180 days of the invoice date, the ITC must be reversed
+ * (with interest) in the return for the period immediately following the
+ * 180 days, and may be re-claimed when payment is made. Recon documents
+ * carry no payment data, so this is a pure helper for the caller that
+ * knows the payment status — reconcile() itself cannot apply it.
+ */
+export function itc180DayReversal(
+  invoiceDate: string,
+  asOfDate: string,
+  paidInFull: boolean,
+): { reversal_due_date: string; days_outstanding: number; reversal_required: boolean } {
+  const inv = Date.parse(`${String(invoiceDate ?? '').slice(0, 10)}T00:00:00Z`);
+  const asOf = Date.parse(`${String(asOfDate ?? '').slice(0, 10)}T00:00:00Z`);
+  if (Number.isNaN(inv) || Number.isNaN(asOf)) {
+    return { reversal_due_date: '', days_outstanding: 0, reversal_required: false };
+  }
+  const due = new Date(inv + 180 * 86400000);
+  const days = Math.round((asOf - inv) / 86400000);
+  return {
+    reversal_due_date: due.toISOString().slice(0, 10),
+    days_outstanding: days,
+    reversal_required: !paidInFull && days > 180,
+  };
 }
 
 /** Whole months between two yyyy-mm periods (b - a). */
@@ -804,6 +849,22 @@ function smartChecks(doc: ReconDoc, opts: ReconOptions): string[] {
   }
   if (!doc.invoice_no) checks.push('Invoice number missing');
   if (!doc.invoice_date) checks.push('Invoice date missing/unreadable');
+  // s.16(4): ITC for a document cannot be claimed after 30 Nov following
+  // its FY. Warn when the period under reconciliation is past that month.
+  const referencePeriod = (opts.period_to || opts.current_period || '').slice(0, 7);
+  if (doc.doc_type !== 'credit_note' && referencePeriod && doc.invoice_date) {
+    const deadline = itcClaimDeadline(doc.invoice_date);
+    if (deadline && referencePeriod > deadline.slice(0, 7)) {
+      checks.push(
+        `ITC time limit u/s 16(4) expired on ${deadline} (30 Nov following the invoice FY) — ITC on this document cannot be claimed now if not already claimed`,
+      );
+    }
+  }
+  if (normalizeImsAction(doc.ims_action_in_file) === 'reject') {
+    checks.push('Rejected in IMS — ITC must not be claimed on this document');
+  } else if (normalizeImsAction(doc.ims_action_in_file) === 'pending') {
+    checks.push('Kept pending in IMS — not in GSTR-2B yet, hold ITC until accepted');
+  }
   return checks;
 }
 
@@ -817,6 +878,18 @@ function imsSuggestion(row: {
   if (!row.portal) return { action: 'na', reason: 'Not on portal — nothing to action in IMS' };
   if (row.checks.some((c) => c.includes('not your GSTIN'))) {
     return { action: 'reject', reason: 'Document issued to a different GSTIN' };
+  }
+  if (row.status === 'ims_rejected' || normalizeImsAction(row.portal.ims_action_in_file) === 'reject') {
+    return {
+      action: 'reject',
+      reason: 'Already rejected in IMS — do not claim ITC. If the supply is genuine, get the supplier to amend/re-report it and accept it in IMS before claiming.',
+    };
+  }
+  if (
+    (row.status === 'matched' || row.status === 'minor_diff') &&
+    (!row.portal.supplier_gstin || row.checks.some((c) => c.includes('Supplier GSTIN missing')))
+  ) {
+    return { action: 'pending', reason: 'Supplier GSTIN is missing — verify the supplier before accepting or claiming ITC' };
   }
   switch (row.status) {
     case 'matched':
@@ -853,8 +926,18 @@ export function computeItcAvailability(row: {
   checks: string[];
 }): ItcAvailability {
   if (row.checks.some((c) => c.includes('not your GSTIN')) || row.ims.action === 'reject') return 'not_to_claim';
-  if (row.status === 'duplicate') return 'not_to_claim';
-  if (row.status === 'matched' || row.status === 'minor_diff') return 'claimable';
+  if (row.status === 'duplicate' || row.status === 'ims_rejected') return 'not_to_claim';
+  // A document already rejected in IMS is out of GSTR-2B: never claimable,
+  // whatever the books say.
+  if (row.portal && normalizeImsAction(row.portal.ims_action_in_file) === 'reject') return 'not_to_claim';
+  if (row.status === 'matched' || row.status === 'minor_diff') {
+    // No supplier GSTIN on the portal doc (or flagged missing) = supplier
+    // identity unverified: hold, do not claim.
+    if (!row.portal?.supplier_gstin || row.checks.some((c) => c.includes('Supplier GSTIN missing'))) return 'hold';
+    // Kept pending in IMS = not in 2B yet: hold until accepted.
+    if (row.portal && normalizeImsAction(row.portal.ims_action_in_file) === 'pending') return 'hold';
+    return 'claimable';
+  }
   if (row.status === 'missing_in_portal') return 'hold';
   if (!row.portal && row.books) return 'hold';
   return 'hold';
@@ -911,6 +994,7 @@ export function summarizeRecon(
     missing_in_portal: count('missing_in_portal'),
     only_in_one_source: count('only_in_one_source'),
     duplicate: count('duplicate'),
+    ims_rejected: count('ims_rejected'),
     suggested: count('suggested'),
     credit_debit_notes: rows.filter((r) => {
       const d = r.portal ?? r.books ?? r.gstr2a ?? r.gstr2b;
@@ -1000,9 +1084,11 @@ export function reconcile(portalDocs: ReconDoc[], bookDocs: ReconDoc[], opts: Re
 
   // Carry-forward: merge earlier pending portal docs not already present.
   const portal: ReconDoc[] = [...rawLeft];
-  const presentKeys = new Set(portal.map((d) => docKey(d, cleanOpts)));
+  // Only a real supplier GSTIN identifies a document. With a blank GSTIN,
+  // invoice "001" from two different suppliers must not suppress each other.
+  const presentKeys = new Set(portal.filter((d) => d.supplier_gstin).map((d) => docKey(d, cleanOpts)));
   for (const cf of opts.carry_forward ?? []) {
-    if (presentKeys.has(docKey(cf, cleanOpts))) continue;
+    if (cf.supplier_gstin && presentKeys.has(docKey(cf, cleanOpts))) continue;
     const age = cf.period && currentPeriod ? Math.max(0, monthsBetween(cf.period, currentPeriod)) : (cf.age_months ?? 0);
     portal.push({
       ...cf,
@@ -1010,7 +1096,7 @@ export function reconcile(portalDocs: ReconDoc[], bookDocs: ReconDoc[], opts: Re
       is_carry_forward: true,
       carry_forward_from: cf.carry_forward_from || opts.carry_forward_from || 'Previous period',
     });
-    presentKeys.add(docKey(cf, cleanOpts));
+    if (cf.supplier_gstin) presentKeys.add(docKey(cf, cleanOpts));
   }
 
   const rows: ReconRow[] = [];
@@ -1047,15 +1133,30 @@ export function reconcile(portalDocs: ReconDoc[], bookDocs: ReconDoc[], opts: Re
     return row;
   };
 
-  // Duplicate detection within each side (same GSTIN + invoice + type).
+  // Duplicate detection within each side. A document is a duplicate only
+  // when supplier GSTIN + invoice number + doc type AND amount AND date
+  // agree (date may be missing on one copy). Invoice "001" from two
+  // different suppliers — or the same supplier reusing a number on another
+  // date for another amount — is NOT a duplicate.
   const markDuplicates = (docs: ReconDoc[]): Set<string> => {
-    const seen = new Map<string, ReconDoc>();
+    const seen = new Map<string, ReconDoc[]>();
     const dupIds = new Set<string>();
     for (const d of docs) {
-      const key = docKey(d, cleanOpts);
+      if (!d.supplier_gstin) continue; // supplier unknown: cannot call it a duplicate
       if (!cleanInvoiceNoForMatch(d.invoice_no, cleanOpts)) continue;
-      if (seen.has(key)) dupIds.add(d.id);
-      else seen.set(key, d);
+      const key = docKey(d, cleanOpts);
+      const earlier = seen.get(key) ?? [];
+      const isDup = earlier.some(
+        (e) =>
+          Math.abs(e.taxable_value - d.taxable_value) <= 1 &&
+          Math.abs(e.total_tax - d.total_tax) <= 1 &&
+          (!e.invoice_date || !d.invoice_date || e.invoice_date === d.invoice_date),
+      );
+      if (isDup) dupIds.add(d.id);
+      else {
+        earlier.push(d);
+        seen.set(key, earlier);
+      }
     }
     return dupIds;
   };
@@ -1073,13 +1174,14 @@ export function reconcile(portalDocs: ReconDoc[], bookDocs: ReconDoc[], opts: Re
   const aux2AMap = new Map<string, ReconDoc>();
   const used2A = new Set<string>();
   for (const d of aux2A) {
+    if (!d.supplier_gstin) continue; // blank GSTIN cannot identify a supplier's document
     const k = docKey(d, cleanOpts);
     if (!aux2AMap.has(k)) aux2AMap.set(k, d);
   }
   const pick2A = (p: ReconDoc | null, b: ReconDoc | null): ReconDoc | null => {
     if (!isThreeWay) return undefined as unknown as null;
     for (const ref of [p, b]) {
-      if (!ref) continue;
+      if (!ref || !ref.supplier_gstin) continue;
       const hit = aux2AMap.get(docKey(ref, cleanOpts));
       if (hit && !used2A.has(hit.id)) {
         used2A.add(hit.id);
@@ -1171,7 +1273,7 @@ export function reconcile(portalDocs: ReconDoc[], bookDocs: ReconDoc[], opts: Re
         ...(isThreeWay ? { gstr2b: p, gstr2a: pick2A(p, null) } : {}),
         match_type: 'none',
         match_score: 0,
-        reason: `Same GSTIN + invoice number appears more than once in ${is2A2B ? 'GSTR-2A' : 'portal files'}`,
+        reason: `Same supplier GSTIN + invoice number + date + amount appears more than once in ${is2A2B ? 'GSTR-2A' : 'portal files'}`,
         checks: [...checks, 'Duplicate in portal data'],
         age_months: p.age_months ?? 0,
         taxable_diff: 0,
@@ -1181,10 +1283,17 @@ export function reconcile(portalDocs: ReconDoc[], bookDocs: ReconDoc[], opts: Re
     }
 
     const pNorm = cleanInvoiceNoForMatch(p.invoice_no, cleanOpts);
-    // Tier 1: exact GSTIN + invoice + doc type.
-    let match = tryMatch(
-      (b) => b.supplier_gstin === p.supplier_gstin && cleanInvoiceNoForMatch(b.invoice_no, cleanOpts) === pNorm && b.doc_type === p.doc_type,
-    );
+    // Tier 1: exact GSTIN + invoice + doc type. A blank GSTIN on both sides
+    // is NOT a match — invoice "001" with no supplier identity could be any
+    // supplier, so it stays unmatched/review and ITC is never claimable.
+    let match = p.supplier_gstin
+      ? tryMatch(
+          (b) =>
+            b.supplier_gstin === p.supplier_gstin &&
+            cleanInvoiceNoForMatch(b.invoice_no, cleanOpts) === pNorm &&
+            b.doc_type === p.doc_type,
+        )
+      : undefined;
     let matchType: ReconRow['match_type'] = 'exact';
     let score = 100;
     // Tier 2: same PAN (different state GSTIN) + invoice.
@@ -1202,15 +1311,20 @@ export function reconcile(portalDocs: ReconDoc[], bookDocs: ReconDoc[], opts: Re
     if (match) {
       usedBooks.add(match.id);
       const cls = classifyMatch(p, match, matchType);
+      // Already rejected in IMS: pair it with the books entry for review,
+      // but it is not "matched" and ITC is not claimable.
+      const imsRejected = normalizeImsAction(p.ims_action_in_file) === 'reject';
       pushRow({
-        status: cls.status,
+        status: imsRejected ? 'ims_rejected' : cls.status,
         portal: p,
         books: is2A2B ? null : match,
         ...(is2A2B ? { gstr2a: p, gstr2b: match } : {}),
         ...(isThreeWay ? { gstr2b: p, gstr2a: pick2A(p, match) } : {}),
         match_type: matchType,
         match_score: score,
-        reason: cls.reason,
+        reason: imsRejected
+          ? 'Found in purchase register, but this document was REJECTED in IMS — ITC must not be claimed'
+          : cls.reason,
         checks: cls.status === 'tax_head_mismatch' ? [...checks, 'Tax head mismatch (IGST vs CGST/SGST)'] : checks,
         age_months: p.age_months ?? 0,
         taxable_diff: round2(p.taxable_value - match.taxable_value),
@@ -1226,7 +1340,7 @@ export function reconcile(portalDocs: ReconDoc[], bookDocs: ReconDoc[], opts: Re
   // Tier 3: close-match suggestions for the leftovers (NEVER auto-accepted).
   const stillUnmatched: ReconDoc[] = [];
   for (const p of unmatchedPortal) {
-    if (!allowSuggest) {
+    if (!allowSuggest || normalizeImsAction(p.ims_action_in_file) === 'reject') {
       stillUnmatched.push(p);
       continue;
     }
@@ -1234,12 +1348,18 @@ export function reconcile(portalDocs: ReconDoc[], bookDocs: ReconDoc[], opts: Re
     let best: { doc: ReconDoc; score: number; why: string } | null = null;
     for (const b of booksPool) {
       if (usedBooks.has(b.id) || b.doc_type !== p.doc_type) continue;
-      const sameGstin = b.supplier_gstin === p.supplier_gstin;
+      const sameGstin = p.supplier_gstin !== '' && b.supplier_gstin === p.supplier_gstin;
       const samePan = allowPan && panFromGstin(b.supplier_gstin) !== '' && panFromGstin(b.supplier_gstin) === panFromGstin(p.supplier_gstin);
-      if (!sameGstin && !samePan) continue;
+      // GSTIN blank on both sides: only an exact invoice + amount + date
+      // agreement may be *suggested* for manual review — never matched,
+      // never claimable (supplier identity is unverified).
+      const bothBlankGstin = !p.supplier_gstin && !b.supplier_gstin;
+      if (!sameGstin && !samePan && !bothBlankGstin) continue;
       const dist = editDistance(pNorm, cleanInvoiceNoForMatch(b.invoice_no, cleanOpts));
-      const amtClose = Math.abs(p.taxable_value - b.taxable_value) <= Math.max(tol, p.taxable_value * 0.01);
+      const amtClose = Math.abs(p.taxable_value - b.taxable_value) <= Math.max(tol, Math.abs(p.taxable_value) * 0.01);
       const taxClose = Math.abs(p.total_tax - b.total_tax) <= tol;
+      const sameDate = Boolean(p.invoice_date && p.invoice_date === b.invoice_date);
+      if (bothBlankGstin && !(dist === 0 && amtClose && taxClose && sameDate)) continue;
       let score = 0;
       const why: string[] = [];
       if (dist > 0 && dist <= 2) {
@@ -1250,9 +1370,12 @@ export function reconcile(portalDocs: ReconDoc[], bookDocs: ReconDoc[], opts: Re
         score += 40;
         why.push('amounts agree');
       }
-      if (p.invoice_date && p.invoice_date === b.invoice_date) {
+      if (sameDate) {
         score += 10;
         why.push('same date');
+      }
+      if (bothBlankGstin) {
+        why.push('but supplier GSTIN is missing on both sides — verify the supplier before claiming ITC');
       }
       if (score >= 50 && (!best || score > best.score)) best = { doc: b, score, why: why.join(', ') };
     }
@@ -1267,7 +1390,12 @@ export function reconcile(portalDocs: ReconDoc[], bookDocs: ReconDoc[], opts: Re
         match_type: 'close',
         match_score: Math.min(95, best.score),
         reason: `Possible match: ${best.why}`,
-        checks: smartChecks(p, opts),
+        checks: [
+          ...smartChecks(p, opts),
+          ...(!best.doc.supplier_gstin && p.supplier_gstin
+            ? ['Supplier GSTIN missing in purchase register — verify supplier before claiming ITC']
+            : []),
+        ],
         age_months: p.age_months ?? 0,
         taxable_diff: round2(p.taxable_value - best.doc.taxable_value),
         tax_diff: round2(p.total_tax - best.doc.total_tax),
@@ -1281,19 +1409,22 @@ export function reconcile(portalDocs: ReconDoc[], bookDocs: ReconDoc[], opts: Re
 
   for (const p of stillUnmatched) {
     const matched2A = isThreeWay ? pick2A(p, null) : null;
+    const imsRejected = normalizeImsAction(p.ims_action_in_file) === 'reject';
     pushRow({
-      status: is2A2B ? 'only_in_one_source' : 'missing_in_books',
+      status: imsRejected ? 'ims_rejected' : is2A2B ? 'only_in_one_source' : 'missing_in_books',
       portal: p,
       books: null,
       ...(is2A2B ? { gstr2a: p, gstr2b: null } : {}),
       ...(isThreeWay ? { gstr2b: p, gstr2a: matched2A } : {}),
       match_type: 'none',
       match_score: 0,
-      reason: is2A2B
-        ? 'In GSTR-2A only — not present in GSTR-2B'
-        : isThreeWay && matched2A
-          ? 'In GSTR-2A & 2B, missing in Purchase Register'
-          : 'On portal but not found in purchase register',
+      reason: imsRejected
+        ? 'REJECTED in IMS and not in purchase register — ITC must not be claimed'
+        : is2A2B
+          ? 'In GSTR-2A only — not present in GSTR-2B'
+          : isThreeWay && matched2A
+            ? 'In GSTR-2A & 2B, missing in Purchase Register'
+            : 'On portal but not found in purchase register',
       checks: smartChecks(p, opts),
       age_months: p.age_months ?? 0,
       taxable_diff: p.taxable_value,
@@ -1314,7 +1445,7 @@ export function reconcile(portalDocs: ReconDoc[], bookDocs: ReconDoc[], opts: Re
       match_type: 'none',
       match_score: 0,
       reason: isDup
-        ? `Same GSTIN + invoice number appears more than once in ${is2A2B ? 'GSTR-2B' : 'purchase register'}`
+        ? `Same supplier GSTIN + invoice number + date + amount appears more than once in ${is2A2B ? 'GSTR-2B' : 'purchase register'}`
         : is2A2B
           ? 'In GSTR-2B only — not present in GSTR-2A'
           : isThreeWay && matched2A

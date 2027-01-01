@@ -21,6 +21,7 @@
 //   invalid_url  the configured URL is not usable (see normalizeTallyUrl)
 //   invalid_xml  pushXml was handed empty / non-envelope XML; nothing sent
 
+import { createHash } from 'node:crypto';
 import {
   buildTallyCombinedXml,
   buildTallyMastersXml,
@@ -54,6 +55,23 @@ export interface TallyPushOptions {
   allowPublicHosts?: boolean;
   /** Injectable for tests / alternate runtimes; defaults to global fetch. */
   fetchImpl?: typeof fetch;
+  /**
+   * Where already-pushed vouchers are remembered for duplicate protection.
+   * Defaults to the process-wide in-memory log (defaultTallyPushLog), which
+   * protects retries while the server runs but forgets on restart — the API
+   * layer should inject a DB-backed store for durable protection.
+   */
+  pushLog?: TallyPushLogStore;
+  /**
+   * Extra identity mixed into voucher fingerprints, e.g. `company:3`, so two
+   * VyparCraft companies pushing same-numbered vouchers to the same Tally
+   * company name do not dedupe against each other.
+   */
+  pushScope?: string;
+  /** Send vouchers even if the push log says they were already pushed. */
+  forceRepush?: boolean;
+  /** Set false for the legacy single-batch push with no duplicate check. */
+  dedupe?: boolean;
 }
 
 export interface TallyImportCounts {
@@ -69,6 +87,57 @@ export interface TallyImportCounts {
   lineErrors: string[];
 }
 
+export type TallyVoucherOutcomeStatus =
+  | 'pushed'
+  | 'skipped_duplicate'
+  | 'skipped_uncertain'
+  | 'failed'
+  | 'uncertain';
+
+/** Per-voucher result of a deduped voucher push — who went, who did not, why. */
+export interface TallyVoucherOutcome {
+  fingerprint: string;
+  voucherNumber: string;
+  voucherType: string;
+  voucherDate: string;
+  partyName: string;
+  status: TallyVoucherOutcomeStatus;
+  /** Plain-words reason, safe to show in the UI. */
+  reason: string;
+  /** Tally's voucher id when Tally reported one. */
+  remoteId: string;
+}
+
+/** One remembered push, keyed by voucher fingerprint. */
+export interface TallyPushLogEntry {
+  fingerprint: string;
+  companyName: string;
+  voucherType: string;
+  voucherNumber: string;
+  voucherDate: string;
+  partyName: string;
+  targetUrl: string;
+  /** Tally's voucher id (LASTVCHID) when reported, else ''. */
+  remoteId: string;
+  /**
+   * pushed    Tally confirmed acceptance; never send again.
+   * uncertain the request timed out after being sent — Tally may or may not
+   *           have created it. Retries are skipped (with a warning to check
+   *           in Tally) instead of risking a duplicate; forceRepush sends.
+   */
+  status: 'pushed' | 'uncertain';
+  recordedAt: string;
+}
+
+/**
+ * Storage for duplicate protection. Implement over the app DB for durable
+ * protection across restarts; InMemoryTallyPushLogStore is the default.
+ */
+export interface TallyPushLogStore {
+  get(fingerprint: string): TallyPushLogEntry | undefined | Promise<TallyPushLogEntry | undefined>;
+  record(entry: TallyPushLogEntry): void | Promise<void>;
+}
+
 export interface TallyPushResult extends TallyImportCounts {
   status: TallyPushStatus;
   ok: boolean;
@@ -81,6 +150,12 @@ export interface TallyPushResult extends TallyImportCounts {
   errorCode: string;
   /** Response body, capped — for logs/debugging, not for display. */
   rawResponse: string;
+  /** Per-voucher outcomes (voucher pushes only; empty for masters/raw XML). */
+  voucherOutcomes: TallyVoucherOutcome[];
+  /** Vouchers that did not (or may not) reach Tally, with the reason each. */
+  failedVouchers: TallyVoucherOutcome[];
+  /** Vouchers skipped because the push log already had them. */
+  skippedDuplicates: TallyVoucherOutcome[];
 }
 
 export interface TallyCompaniesResult {
@@ -342,7 +417,7 @@ async function postXml(
         message:
           `No reply from Tally at ${url} within ${Math.round(timeoutMs / 1000)}s (timeout). ` +
           'Open TallyPrime, keep the company open, and check its HTTP server port.',
-        errorCode: code || 'ETIMEDOUT',
+        errorCode: 'ETIMEDOUT',
       };
     }
     const hint =
@@ -364,6 +439,12 @@ async function postXml(
 }
 
 const capRaw = (body: string) => (body.length > 10_000 ? `${body.slice(0, 10_000)}…[truncated]` : body);
+
+const emptyVoucherOutcomes = () => ({
+  voucherOutcomes: [] as TallyVoucherOutcome[],
+  failedVouchers: [] as TallyVoucherOutcome[],
+  skippedDuplicates: [] as TallyVoucherOutcome[],
+});
 
 const emptyCounts = (): TallyImportCounts => ({
   created: 0,
@@ -403,6 +484,7 @@ export async function pushXml(
       httpStatus: null,
       message: normalized.message,
       errorCode: '',
+      ...emptyVoucherOutcomes(),
       rawResponse: '',
     };
   }
@@ -416,6 +498,7 @@ export async function pushXml(
       httpStatus: null,
       message: 'Nothing was sent: the XML to push has no <ENVELOPE> root element.',
       errorCode: '',
+      ...emptyVoucherOutcomes(),
       rawResponse: '',
     };
   }
@@ -432,6 +515,7 @@ export async function pushXml(
       httpStatus: outcome.httpStatus,
       message: outcome.message,
       errorCode: outcome.errorCode,
+      ...emptyVoucherOutcomes(),
       rawResponse: capRaw(outcome.body),
     };
   }
@@ -450,6 +534,7 @@ export async function pushXml(
           ? `Tally rejected the data: ${lineErrors.join('; ')}`
           : `Something answered at ${normalized.url} but the reply was not a Tally import result. Check that TallyPrime is listening on this port.`,
       errorCode: '',
+      ...emptyVoucherOutcomes(),
       rawResponse: capRaw(outcome.body),
     };
   }
@@ -470,6 +555,7 @@ export async function pushXml(
       ? `Tally reported problems (${summary}).${counts.lineErrors.length ? ` ${counts.lineErrors.join('; ')}` : ''}`
       : `Pushed to Tally: ${summary}.`,
     errorCode: '',
+    ...emptyVoucherOutcomes(),
     rawResponse: capRaw(outcome.body),
   };
 }
@@ -558,7 +644,7 @@ export async function testConnection(
 
 // Convenience wrappers reusing the tally.ts envelope builders, so callers do
 // not have to build XML themselves. Masters should be pushed before vouchers
-// that reference them (or use pushCombined for one request).
+// that reference them (or use pushCombined, which does masters first).
 
 export async function pushMasters(
   url: string | null | undefined,
@@ -570,15 +656,267 @@ export async function pushMasters(
   return pushXml(url, buildTallyMastersXml(companyName, parties, items), options);
 }
 
+// ---------------------------------------------------------------------------
+// Duplicate protection for voucher pushes
+//
+// Tally has no idempotency key: pushing the same voucher twice creates two
+// vouchers. The classic duplicate is a retry after a timeout — the first
+// request reached Tally, the reply did not reach us, the user pushes again.
+//
+// Guard: every voucher gets a content fingerprint (SHA-256 over company,
+// type, date, number, party, narration and all ledger/inventory lines, plus
+// the target URL and caller scope). Before sending, the push log is checked;
+// a confirmed or uncertain earlier push is skipped with a warning instead of
+// being sent again. Vouchers are sent one per request so a failure names the
+// exact voucher that failed and the rest still go through. An edited voucher
+// (same number, different content) has a different fingerprint and is sent —
+// that is an intentional re-push/alter, not a retry.
+// ---------------------------------------------------------------------------
+
+const normText = (v: string) => String(v ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+
+export function voucherFingerprint(
+  companyName: string,
+  voucher: TallyVoucher,
+  scope = '',
+): string {
+  const canonical = {
+    scope: normText(scope),
+    company: normText(companyName),
+    type: normText(voucher.voucher_type),
+    date: String(voucher.date ?? '').trim(),
+    number: normText(voucher.number),
+    party: normText(voucher.party_name),
+    narration: normText(voucher.narration),
+    entries: (voucher.entries ?? [])
+      .map((e) => ({ ledger: normText(e.ledger), amount: Number(e.amount) }))
+      .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
+    inventory: (voucher.inventory ?? [])
+      .map((i) => ({
+        item: normText(i.item_name),
+        unit: normText(i.unit),
+        qty: Number(i.qty),
+        rate: Number(i.rate),
+        amount: Number(i.amount),
+      }))
+      .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
+  };
+  return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
+}
+
+export class InMemoryTallyPushLogStore implements TallyPushLogStore {
+  private byFingerprint = new Map<string, TallyPushLogEntry>();
+
+  get(fingerprint: string): TallyPushLogEntry | undefined {
+    return this.byFingerprint.get(fingerprint);
+  }
+
+  record(entry: TallyPushLogEntry): void {
+    this.byFingerprint.set(entry.fingerprint, entry);
+  }
+
+  entries(): TallyPushLogEntry[] {
+    return [...this.byFingerprint.values()];
+  }
+
+  clear(): void {
+    this.byFingerprint.clear();
+  }
+}
+
+/**
+ * Default duplicate-protection log. Process-wide and in-memory: it stops
+ * retry duplicates while the server runs, but a restart forgets it. For
+ * durable protection the API layer should pass a DB-backed TallyPushLogStore
+ * via options.pushLog (see TallyPushOptions).
+ */
+export const defaultTallyPushLog = new InMemoryTallyPushLogStore();
+
+function outcomeOf(
+  voucher: TallyVoucher,
+  fingerprint: string,
+  status: TallyVoucherOutcomeStatus,
+  reason: string,
+  remoteId = '',
+): TallyVoucherOutcome {
+  return {
+    fingerprint,
+    voucherNumber: voucher.number,
+    voucherType: voucher.voucher_type,
+    voucherDate: voucher.date,
+    partyName: voucher.party_name,
+    status,
+    reason,
+    remoteId,
+  };
+}
+
+async function pushVouchersDeduped(
+  url: string | null | undefined,
+  companyName: string,
+  vouchers: TallyVoucher[],
+  options: TallyPushOptions,
+): Promise<TallyPushResult> {
+  const normalized = normalizeTallyUrl(url, options);
+  const scope = `${normalized.url}|${options.pushScope ?? ''}`;
+  const store = options.pushLog ?? defaultTallyPushLog;
+  const outcomes: TallyVoucherOutcome[] = [];
+  const seenInBatch = new Map<string, TallyVoucherOutcome>();
+  const totals = emptyCounts();
+  let httpStatus: number | null = null;
+  let firstFailureStatus: TallyPushStatus | null = null;
+  let firstErrorCode = '';
+  let lastRaw = '';
+
+  for (const voucher of vouchers) {
+    const fingerprint = voucherFingerprint(companyName, voucher, scope);
+    const label = `${voucher.voucher_type} ${voucher.number}`;
+
+    if (!options.forceRepush) {
+      const inBatch = seenInBatch.get(fingerprint);
+      if (inBatch) {
+        const dup =
+          inBatch.status === 'pushed'
+            ? outcomeOf(voucher, fingerprint, 'skipped_duplicate',
+                `${label} appears twice in this push; sent only once.`, inBatch.remoteId)
+            : inBatch.status === 'uncertain' || inBatch.status === 'skipped_uncertain'
+              ? outcomeOf(voucher, fingerprint, 'skipped_uncertain',
+                  `${label} appears twice in this push and the first attempt timed out; not sent again. Check in Tally whether it was created.`)
+              : outcomeOf(voucher, fingerprint, 'failed',
+                  `${label} appears twice in this push and already failed: ${inBatch.reason}`);
+        outcomes.push(dup);
+        continue;
+      }
+      const existing = await store.get(fingerprint);
+      if (existing) {
+        outcomes.push(
+          existing.status === 'pushed'
+            ? outcomeOf(voucher, fingerprint, 'skipped_duplicate',
+                `${label} was already pushed to Tally on ${existing.recordedAt.slice(0, 10)}; skipped to avoid a duplicate.`,
+                existing.remoteId)
+            : outcomeOf(voucher, fingerprint, 'skipped_uncertain',
+                `${label} was sent earlier but Tally did not reply in time, so it may already exist in Tally; skipped to avoid a duplicate. Check in Tally, then force re-push only if it is missing.`),
+        );
+        seenInBatch.set(fingerprint, outcomes[outcomes.length - 1]);
+        continue;
+      }
+    }
+
+    const result = await pushXml(url, buildTallyVouchersXml(companyName, [voucher]), options);
+    httpStatus = result.httpStatus ?? httpStatus;
+    lastRaw = result.rawResponse || lastRaw;
+    totals.created += result.created;
+    totals.altered += result.altered;
+    totals.deleted += result.deleted;
+    totals.ignored += result.ignored;
+    totals.cancelled += result.cancelled;
+    totals.errors += result.errors;
+    totals.exceptions += result.exceptions;
+    totals.lineErrors.push(...result.lineErrors);
+    if (result.lastVchId) totals.lastVchId = result.lastVchId;
+
+    let outcome: TallyVoucherOutcome;
+    if (result.ok) {
+      await store.record({
+        fingerprint,
+        companyName,
+        voucherType: voucher.voucher_type,
+        voucherNumber: voucher.number,
+        voucherDate: voucher.date,
+        partyName: voucher.party_name,
+        targetUrl: normalized.url,
+        remoteId: result.lastVchId,
+        status: 'pushed',
+        recordedAt: new Date().toISOString(),
+      });
+      outcome = outcomeOf(voucher, fingerprint, 'pushed', `${label} pushed to Tally.`, result.lastVchId);
+    } else if (result.status === 'tally_off' && result.errorCode === 'ETIMEDOUT') {
+      // The request was sent; Tally may have created the voucher. Remember
+      // it as uncertain so a retry warns instead of duplicating.
+      await store.record({
+        fingerprint,
+        companyName,
+        voucherType: voucher.voucher_type,
+        voucherNumber: voucher.number,
+        voucherDate: voucher.date,
+        partyName: voucher.party_name,
+        targetUrl: normalized.url,
+        remoteId: '',
+        status: 'uncertain',
+        recordedAt: new Date().toISOString(),
+      });
+      outcome = outcomeOf(voucher, fingerprint, 'uncertain',
+        `${label}: no reply from Tally in time — it may or may not have been created. It will not be re-sent automatically; check in Tally before force re-pushing.`);
+      firstFailureStatus ??= result.status;
+      firstErrorCode ||= result.errorCode;
+    } else {
+      outcome = outcomeOf(voucher, fingerprint, 'failed',
+        `${label} failed: ${result.lineErrors.length ? result.lineErrors.join('; ') : result.message}`);
+      firstFailureStatus ??= result.status;
+      firstErrorCode ||= result.errorCode;
+    }
+    outcomes.push(outcome);
+    seenInBatch.set(fingerprint, outcome);
+  }
+
+  const pushed = outcomes.filter((o) => o.status === 'pushed');
+  const skippedDuplicates = outcomes.filter(
+    (o) => o.status === 'skipped_duplicate' || o.status === 'skipped_uncertain',
+  );
+  const failedVouchers = outcomes.filter(
+    (o) => o.status === 'failed' || o.status === 'uncertain' || o.status === 'skipped_uncertain',
+  );
+  const ok = failedVouchers.length === 0;
+  const parts: string[] = [];
+  if (pushed.length) parts.push(`${pushed.length} voucher(s) pushed to Tally`);
+  if (skippedDuplicates.length) {
+    parts.push(
+      `${skippedDuplicates.length} duplicate(s) skipped (${skippedDuplicates.map((o) => o.voucherNumber).join(', ')})`,
+    );
+  }
+  if (failedVouchers.length) {
+    parts.push(
+      `${failedVouchers.length} voucher(s) not confirmed (${failedVouchers.map((o) => o.voucherNumber).join(', ')})`,
+    );
+  }
+  return {
+    ...totals,
+    status: ok ? 'ok' : (firstFailureStatus ?? 'tally_error'),
+    ok,
+    url: normalized.url,
+    httpStatus,
+    message: `${parts.join('; ') || 'No vouchers to push'}.`,
+    errorCode: firstErrorCode,
+    rawResponse: lastRaw,
+    voucherOutcomes: outcomes,
+    failedVouchers,
+    skippedDuplicates,
+  };
+}
+
+/**
+ * Push vouchers with duplicate protection (default): already-pushed or
+ * timed-out vouchers are skipped with a warning, each voucher is sent
+ * separately, and the result names every failed voucher and why.
+ * options.dedupe=false restores the legacy single-batch push.
+ */
 export async function pushVouchers(
   url: string | null | undefined,
   companyName: string,
   vouchers: TallyVoucher[],
   options: TallyPushOptions = {},
 ): Promise<TallyPushResult> {
-  return pushXml(url, buildTallyVouchersXml(companyName, vouchers), options);
+  if (options.dedupe === false || vouchers.length === 0) {
+    return pushXml(url, buildTallyVouchersXml(companyName, vouchers), options);
+  }
+  return pushVouchersDeduped(url, companyName, vouchers, options);
 }
 
+/**
+ * Masters first, then vouchers with duplicate protection. If masters fail,
+ * vouchers are not sent (they would reference missing ledgers/items) and
+ * every voucher is reported failed with that reason.
+ */
 export async function pushCombined(
   url: string | null | undefined,
   companyName: string,
@@ -587,5 +925,40 @@ export async function pushCombined(
   vouchers: TallyVoucher[],
   options: TallyPushOptions = {},
 ): Promise<TallyPushResult> {
-  return pushXml(url, buildTallyCombinedXml(companyName, parties, items, vouchers), options);
+  if (options.dedupe === false || vouchers.length === 0) {
+    return pushXml(url, buildTallyCombinedXml(companyName, parties, items, vouchers), options);
+  }
+  let masters: TallyPushResult | null = null;
+  if (parties.length > 0 || items.length > 0) {
+    masters = await pushMasters(url, companyName, parties, items, options);
+    if (!masters.ok) {
+      const normalized = normalizeTallyUrl(url, options);
+      const scope = `${normalized.url}|${options.pushScope ?? ''}`;
+      const failedVouchers = vouchers.map((v) =>
+        outcomeOf(v, voucherFingerprint(companyName, v, scope), 'failed',
+          `${v.voucher_type} ${v.number} was not sent because masters failed first: ${masters?.message}`),
+      );
+      return {
+        ...masters,
+        message: `Masters failed, so no vouchers were sent. ${masters.message}`,
+        voucherOutcomes: failedVouchers,
+        failedVouchers,
+        skippedDuplicates: [],
+      };
+    }
+  }
+  const result = await pushVouchersDeduped(url, companyName, vouchers, options);
+  if (!masters) return result;
+  return {
+    ...result,
+    created: result.created + masters.created,
+    altered: result.altered + masters.altered,
+    deleted: result.deleted + masters.deleted,
+    ignored: result.ignored + masters.ignored,
+    cancelled: result.cancelled + masters.cancelled,
+    errors: result.errors + masters.errors,
+    exceptions: result.exceptions + masters.exceptions,
+    lineErrors: [...masters.lineErrors, ...result.lineErrors],
+    message: `Masters pushed. ${result.message}`,
+  };
 }

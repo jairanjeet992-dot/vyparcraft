@@ -208,7 +208,7 @@ export function PartiesView({ company, parties, states, searchQuery = '', quickA
           </div>
           <div>
             <label className="block text-xs font-medium text-slate-600 mb-1">GSTIN</label>
-            <input value={gstin} onChange={(e) => setGstin(e.target.value.toUpperCase())} placeholder="29AABCU9603R1ZM" className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm uppercase" />
+            <input value={gstin} onChange={(e) => setGstin(e.target.value.toUpperCase())} placeholder="29AABCU9603R1ZJ" className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm uppercase" />
           </div>
           <div>
             <label className="block text-xs font-medium text-slate-600 mb-1">State</label>

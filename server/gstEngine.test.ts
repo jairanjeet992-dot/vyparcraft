@@ -4,10 +4,16 @@ import {
   buildEInvoiceJson,
   buildGstReturnSummary,
   canGenerateEInvoice,
+  compositionTurnoverLimit,
   computeInvoiceTax,
+  creditNoteAdjustmentDeadline,
+  isCreditNoteWithinTimeLimit,
+  isEinvoiceMandatory,
   isUtgstSupply,
   isValidGstin,
   isValidIrn,
+  isValidPlaceOfSupplyCode,
+  minHsnDigits,
 } from './gstEngine.ts';
 import {
   DEFAULT_VYAPAR_PREFS,
@@ -57,14 +63,17 @@ describe('GST Engine', () => {
     assert.equal(res.grand_total, 2500);
   });
 
-  it('validates GSTIN format', () => {
-    assert.equal(isValidGstin('29AABCU9603R1ZM'), true);
+  it('validates GSTIN format, state code, PAN and checksum', () => {
+    assert.equal(isValidGstin('29AABCU9603R1ZJ'), true);
     assert.equal(isValidGstin('INVALID'), false);
+    // Same GSTIN with a wrong last (checksum) character must fail.
+    assert.equal(isValidGstin('29AABCU9603R1ZM'), false);
+    assert.equal(isValidGstin('99AABCU9603R1ZJ'), false);
   });
 
   it('subtracts B2B credit notes in GSTR-1 HSN summary, CDNR, and GSTR-3B', () => {
     const company = { id: 1, name: 'Test', gstin: '29AABCA1234F1Z5', state_code: '29', state_name: 'Karnataka', tax_regime: 'regular' } as Company;
-    const b2bParty = { id: 1, name: 'Reg Party', gstin: '29AABCK4321L1Z2' } as Party;
+    const b2bParty = { id: 1, name: 'Reg Party', gstin: '29AABCK4321L1ZG' } as Party;
     const saleInv = {
       id: 1, company_id: 1, invoice_no: 'INV-1', doc_type: 'sale', invoice_date: '2026-12-01',
       party_id: 1, place_of_supply: '29', is_interstate: 0, subtotal: 10000, cgst_total: 900, sgst_total: 900, igst_total: 0, cess_total: 0,
@@ -146,7 +155,7 @@ describe('GST Engine', () => {
     assert.equal(unregRet.applicable, false);
     assert.equal(unregRet.gstr1.errors.total, 0);
 
-    const compCompany = { id: 3, name: 'Cafe', gstin: '29AABCC1234F1Z5', state_code: '29', state_name: 'Karnataka', tax_regime: 'composition', registration_type: 'composition', composition_rate: 5 } as Company;
+    const compCompany = { id: 3, name: 'Cafe', gstin: '29AABCC1234F1Z3', state_code: '29', state_name: 'Karnataka', tax_regime: 'composition', registration_type: 'composition', composition_rate: 5 } as Company;
     const sale = {
       id: 1, company_id: 3, invoice_no: 'BOS-1', doc_type: 'sale', invoice_date: '2026-12-01',
       party_id: 1, place_of_supply: '29', is_interstate: 0, subtotal: 20000, cgst_total: 0, sgst_total: 0, igst_total: 0, cess_total: 0,
@@ -160,7 +169,7 @@ describe('GST Engine', () => {
   });
 
   it('enforces e-invoice eligibility and builds valid IRP JSON with 6-digit HSN check above ₹5 Cr', () => {
-    const party = { id: 1, name: 'Buyer Co', gstin: '27AABCB1234K1Z5', gst_treatment: 'registered', state_code: '27', state_name: 'Maharashtra', address: 'Mumbai 400001' } as Party;
+    const party = { id: 1, name: 'Buyer Co', gstin: '27AABCB1234K1ZX', gst_treatment: 'registered', state_code: '27', state_name: 'Maharashtra', address: 'Mumbai 400001' } as Party;
     const b2cParty = { id: 2, name: 'Walk-in', gstin: '', gst_treatment: 'unregistered' } as Party;
     const inv = {
       id: 1, company_id: 1, invoice_no: 'INV-100', doc_type: 'sale', invoice_date: '2026-12-15',
@@ -170,7 +179,7 @@ describe('GST Engine', () => {
     const items4 = [{ id: 1, invoice_id: 1, item_name: 'Mouse', hsn_sac: '8471', qty: 2, rate: 500, discount_pct: 0, taxable_value: 1000, gst_rate: 18, cgst: 0, sgst: 0, igst: 180, cess: 0, line_total: 1180 }] as InvoiceItem[];
     const items6 = [{ ...items4[0], hsn_sac: '847160' }] as InvoiceItem[];
 
-    const offComp = { id: 1, name: 'Seller', gstin: '29AABCS1234F1Z5', state_code: '29', state_name: 'Karnataka', tax_regime: 'regular', registration_type: 'regular', einvoice_enabled: 0 } as Company;
+    const offComp = { id: 1, name: 'Seller', gstin: '29AABCS1234F1ZN', state_code: '29', state_name: 'Karnataka', tax_regime: 'regular', registration_type: 'regular', einvoice_enabled: 0 } as Company;
     assert.equal(canGenerateEInvoice(offComp, inv, party).ok, false);
 
     const compComp = { ...offComp, registration_type: 'composition', tax_regime: 'composition', einvoice_enabled: 1 } as Company;
@@ -239,14 +248,14 @@ describe('GST Engine', () => {
   });
 
   it('blocks e-invoice JSON when seller or buyer PIN is missing, maps additional charges to OthChrg', () => {
-    const party = { id: 1, name: 'Buyer Co', gstin: '27AABCB1234K1Z5', gst_treatment: 'registered', state_code: '27', state_name: 'Maharashtra', address: 'Mumbai 400001' } as Party;
+    const party = { id: 1, name: 'Buyer Co', gstin: '27AABCB1234K1ZX', gst_treatment: 'registered', state_code: '27', state_name: 'Maharashtra', address: 'Mumbai 400001' } as Party;
     const inv = {
       id: 1, company_id: 1, invoice_no: 'INV-200', doc_type: 'sale', invoice_date: '2026-12-15',
       party_id: 1, place_of_supply: '27', is_interstate: 1, subtotal: 1000, cgst_total: 0, sgst_total: 0, igst_total: 180, cess_total: 0,
       round_off: 0, additional_charges: 50, grand_total: 1230, status: 'posted', irn: null, ack_no: null, eway_bill_no: null, notes: '', created_at: '',
     } as Invoice;
     const items = [{ id: 1, invoice_id: 1, item_name: 'Mouse', hsn_sac: '847160', qty: 2, rate: 500, discount_pct: 0, taxable_value: 1000, gst_rate: 18, cgst: 0, sgst: 0, igst: 180, cess: 0, line_total: 1180 }] as InvoiceItem[];
-    const seller = { id: 1, name: 'Seller', gstin: '29AABCS1234F1Z5', state_code: '29', state_name: 'Karnataka', tax_regime: 'regular', registration_type: 'regular', einvoice_enabled: 1, address: 'Bengaluru 560001' } as Company;
+    const seller = { id: 1, name: 'Seller', gstin: '29AABCS1234F1ZN', state_code: '29', state_name: 'Karnataka', tax_regime: 'regular', registration_type: 'regular', einvoice_enabled: 1, address: 'Bengaluru 560001' } as Company;
 
     const noSellerPin = buildEInvoiceJson({ ...seller, address: 'Bengaluru, Karnataka' } as Company, inv, party, items);
     assert.equal(noSellerPin.ok, false);
@@ -317,5 +326,124 @@ describe('GST Engine', () => {
       (globalThis as { localStorage?: unknown }).localStorage = prevStorage;
       (globalThis as { window?: unknown }).window = prevWindow;
     }
+  });
+});
+
+describe('GST law checks (place/time limits, composition, e-invoice, export/SEZ)', () => {
+  const company = {
+    id: 1, name: 'Test', gstin: '29AABCA1234F1Z5', state_code: '29', state_name: 'Karnataka',
+    tax_regime: 'regular', registration_type: 'regular', address: 'Bengaluru 560001',
+  } as Company;
+  const walkIn = { id: 2, name: 'Walk-in', gstin: '', gst_treatment: 'unregistered' } as Party;
+  const doc = (over: Partial<Invoice> & { party?: Party }): Invoice & { party?: Party; items: InvoiceItem[] } =>
+    ({
+      id: 1, company_id: 1, invoice_no: 'INV-1', doc_type: 'sale', invoice_date: '2026-12-01',
+      party_id: 2, place_of_supply: '29', is_interstate: 0, subtotal: 10000, cgst_total: 900,
+      sgst_total: 900, igst_total: 0, cess_total: 0, round_off: 0, grand_total: 11800,
+      status: 'posted', irn: null, ack_no: null, eway_bill_no: null, notes: '', created_at: '',
+      party: walkIn, items: [], ...over,
+    }) as Invoice & { party?: Party; items: InvoiceItem[] };
+
+  it('credit note s.34(2) deadline is 30 Nov following the FY of original supply', () => {
+    assert.equal(creditNoteAdjustmentDeadline('2026-12-01'), '2027-11-30');
+    assert.equal(creditNoteAdjustmentDeadline('2027-03-31'), '2027-11-30');
+    assert.equal(creditNoteAdjustmentDeadline('2027-04-01'), '2028-11-30');
+    assert.equal(isCreditNoteWithinTimeLimit('2027-11-30', '2026-12-01'), true);
+    assert.equal(isCreditNoteWithinTimeLimit('2027-12-01', '2026-12-01'), false);
+    const late = buildGstReturnSummary('2027-12', company, [
+      doc({ doc_type: 'credit_note', invoice_no: 'CN-LATE', invoice_date: '2027-12-05', orig_invoice_no: 'INV-1', orig_invoice_date: '2026-12-01' }),
+    ]);
+    assert.ok(late.gstr1.errors.invoice.some((e) => /34\(2\)/.test(e.message)));
+    const inTime = buildGstReturnSummary('2027-11', company, [
+      doc({ doc_type: 'credit_note', invoice_no: 'CN-OK', invoice_date: '2027-11-30', orig_invoice_no: 'INV-1', orig_invoice_date: '2026-12-01' }),
+    ]);
+    assert.ok(!inTime.gstr1.errors.invoice.some((e) => /34\(2\)/.test(e.message)));
+  });
+
+  it('debit notes increase CDNR, HSN summary and GSTR-3B outward (were dropped)', () => {
+    const regParty = { id: 3, name: 'Reg', gstin: '29AABCK4321L1ZG', gst_treatment: 'registered' } as Party;
+    const sale = doc({ party: regParty, party_id: 3 });
+    const dn = doc({
+      id: 2, doc_type: 'debit_note', invoice_no: 'DN-1', party: regParty, party_id: 3,
+      subtotal: 2000, cgst_total: 180, sgst_total: 180, grand_total: 2360,
+      orig_invoice_no: 'INV-1', orig_invoice_date: '2026-12-01',
+    });
+    const ret = buildGstReturnSummary('2026-12', company, [sale, dn]);
+    assert.equal(ret.gstr1.cdnr_count, 1);
+    assert.equal(ret.gstr1.cdnr_taxable, 2000);
+    assert.equal(ret.gstr3b.outward_taxable, 12000);
+    assert.equal(ret.gstr3b.outward_cgst, 1080);
+  });
+
+  it('export (POS 96) is Export section, not B2C(L); B2C(L) recomputed from POS not stored flag', () => {
+    const exp = buildGstReturnSummary('2026-12', company, [
+      doc({ place_of_supply: '96', is_interstate: 1, subtotal: 200000, cgst_total: 0, sgst_total: 0, igst_total: 36000, grand_total: 236000 }),
+    ]);
+    assert.equal(exp.gstr1.export_count, 1);
+    assert.equal(exp.gstr1.b2cl_count, 0);
+    // Stored flag says intra-state but POS is another state: still B2C(L).
+    const stale = buildGstReturnSummary('2026-12', company, [
+      doc({ place_of_supply: '27', is_interstate: 0, subtotal: 127119, cgst_total: 0, sgst_total: 0, igst_total: 22881, grand_total: 150000 }),
+    ]);
+    assert.equal(stale.gstr1.b2cl_count, 1);
+    assert.equal(isValidPlaceOfSupplyCode('96'), true);
+    assert.equal(isValidPlaceOfSupplyCode('97'), true);
+    assert.equal(isValidPlaceOfSupplyCode('99'), false);
+    const badPos = buildGstReturnSummary('2026-12', company, [doc({ place_of_supply: '99' })]);
+    assert.ok(badPos.gstr1.errors.invoice.some((e) => /Place of Supply code/.test(e.message)));
+  });
+
+  it('SEZ/export deemed inter-state IGST, LUT zero-rated, state codes normalised', () => {
+    const line = [{ item_name: 'Goods', hsn_sac: '8471', qty: 1, rate: 10000, discount_pct: 0, gst_rate: 18, cess_rate: 0 }];
+    const sezSameState = computeInvoiceTax('29', '29', 'regular', 'sale', line, { deemedInterstate: true });
+    assert.equal(sezSameState.is_interstate, true);
+    assert.equal(sezSameState.igst_total, 1800);
+    assert.equal(sezSameState.cgst_total, 0);
+    const lut = computeInvoiceTax('29', '96', 'regular', 'sale', line, { deemedInterstate: true, zeroRatedWithoutPayment: true });
+    assert.equal(lut.igst_total, 0);
+    assert.equal(lut.grand_total, 10000);
+    const unpadded = computeInvoiceTax('7', '07', 'regular', 'sale', line);
+    assert.equal(unpadded.is_interstate, false);
+    assert.equal(unpadded.cgst_total, 900);
+  });
+
+  it('composition: inter-state sale and turnover above 1.5cr/50L flagged', () => {
+    assert.equal(compositionTurnoverLimit(1), 15000000);
+    assert.equal(compositionTurnoverLimit(5), 15000000);
+    assert.equal(compositionTurnoverLimit(6), 5000000);
+    const comp = { ...company, tax_regime: 'composition', registration_type: 'composition', composition_rate: 1, annual_turnover: 16000000 } as Company;
+    const ret = buildGstReturnSummary('2026-12', comp, [
+      doc({ place_of_supply: '27', is_interstate: 1, cgst_total: 0, sgst_total: 0, grand_total: 10000 }),
+    ]);
+    assert.ok(ret.gstr1.errors.invoice.some((e) => /inter-state/.test(e.message)));
+    assert.ok(ret.gstr1.errors.business.some((e) => /composition limit/.test(e.message)));
+    const svc = { ...comp, composition_rate: 6, annual_turnover: 5100000 } as Company;
+    const ret2 = buildGstReturnSummary('2026-12', svc, [doc({ cgst_total: 0, sgst_total: 0, grand_total: 10000 })]);
+    assert.ok(ret2.gstr1.errors.business.some((e) => /50,00,000/.test(e.message)));
+  });
+
+  it('e-invoice mandatory only above Rs 5cr; HSN 6 digits only above Rs 5cr', () => {
+    assert.equal(isEinvoiceMandatory(50000000), false);
+    assert.equal(isEinvoiceMandatory(50000001), true);
+    assert.equal(minHsnDigits(50000000), 4);
+    assert.equal(minHsnDigits(60000000), 6);
+    const big = { ...company, annual_turnover: 60000000, einvoice_enabled: 0 } as Company;
+    const ret = buildGstReturnSummary('2026-12', big, [
+      doc({ items: [{ id: 1, invoice_id: 1, item_name: 'Mouse', hsn_sac: '8471', qty: 1, rate: 10000, discount_pct: 0, taxable_value: 10000, gst_rate: 18, cgst: 900, sgst: 900, igst: 0, cess: 0, line_total: 11800 }] as InvoiceItem[] }),
+    ]);
+    assert.ok(ret.gstr1.errors.business.some((e) => /e-invoicing is mandatory/.test(e.message)));
+    assert.ok(ret.gstr1.errors.item.some((e) => /min 6 digits/.test(e.message)));
+  });
+
+  it('e-invoice SEZWOP when no tax paid; Buyer Stcd is GSTIN state, Pos is place of supply', () => {
+    const sezParty = { id: 4, name: 'SEZ Unit', gstin: '29AABCS9999F1ZJ', gst_treatment: 'sez', state_code: '29', state_name: 'Karnataka', address: 'Bengaluru 560100' } as Party;
+    const seller = { ...company, einvoice_enabled: 1 } as Company;
+    const inv = doc({ party: sezParty, party_id: 4, place_of_supply: '27', is_interstate: 1, subtotal: 1000, cgst_total: 0, sgst_total: 0, igst_total: 0, grand_total: 1000 }) as Invoice;
+    const items = [{ id: 1, invoice_id: 1, item_name: 'Goods', hsn_sac: '847160', qty: 1, rate: 1000, discount_pct: 0, taxable_value: 1000, gst_rate: 0, cgst: 0, sgst: 0, igst: 0, cess: 0, line_total: 1000 }] as InvoiceItem[];
+    const res = buildEInvoiceJson(seller, inv, sezParty, items);
+    assert.equal(res.ok, true, res.errors.join('; '));
+    assert.equal((res.json?.TranDtls as { SupTyp: string }).SupTyp, 'SEZWOP');
+    assert.equal((res.json?.BuyerDtls as { Stcd: string }).Stcd, '29');
+    assert.equal((res.json?.BuyerDtls as { Pos: string }).Pos, '27');
   });
 });

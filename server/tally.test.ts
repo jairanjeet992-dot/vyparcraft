@@ -11,8 +11,8 @@ import {
 import { detectSettlementMapping, rowsToSettlement, stateCodeFromText } from './ecommerce.ts';
 
 const PARTIES = [
-  { name: 'Kaveri Retail & Co', type: 'customer', gstin: '29AABCK4321L1Z2', state_name: 'Karnataka', opening_balance: 0 },
-  { name: 'Nandi Wholesale Traders', type: 'supplier', gstin: '29AABCN5544K1Z7', state_name: 'Karnataka', opening_balance: 0 },
+  { name: 'Kaveri Retail & Co', type: 'customer', gstin: '29AABCK4321L1ZG', state_name: 'Karnataka', opening_balance: 0 },
+  { name: 'Nandi Wholesale Traders', type: 'supplier', gstin: '29AABCN5544K1Z4', state_name: 'Karnataka', opening_balance: 0 },
 ];
 const ITEMS = [{ name: 'Thermal Printer', hsn_sac: '8443', unit: 'PCS', gst_rate: 18, sale_price: 6500 }];
 const SALE = {
@@ -36,7 +36,7 @@ describe('Tally XML export (Phase 3)', () => {
     assert.ok(xml.includes('<REPORTNAME>All Masters</REPORTNAME>'));
     assert.ok(xml.includes('Sundry Debtors'));
     assert.ok(xml.includes('Sundry Creditors'));
-    assert.ok(xml.includes('<PARTYGSTIN>29AABCK4321L1Z2</PARTYGSTIN>'));
+    assert.ok(xml.includes('<PARTYGSTIN>29AABCK4321L1ZG</PARTYGSTIN>'));
     assert.ok(xml.includes('Kaveri Retail &amp; Co'));
     assert.ok(xml.includes('<HSNCODE>8443</HSNCODE>'));
     assert.ok(xml.includes('<GSTRATE>18</GSTRATE>'));
@@ -73,7 +73,7 @@ describe('Tally XML import (Phase 3)', () => {
     const parsed = parseTallyXml(xml);
     const kaveri = parsed.ledgers.find((l) => l.name === 'Kaveri Retail & Co');
     assert.equal(kaveri?.kind, 'customer');
-    assert.equal(kaveri?.gstin, '29AABCK4321L1Z2');
+    assert.equal(kaveri?.gstin, '29AABCK4321L1ZG');
     const nandi = parsed.ledgers.find((l) => l.name === 'Nandi Wholesale Traders');
     assert.equal(nandi?.kind, 'supplier');
     const item = parsed.stock_items.find((i) => i.name === 'Thermal Printer');
@@ -152,7 +152,7 @@ describe('e-commerce settlement import (Phase 3)', () => {
   it('reads state codes from names, codes and GSTINs', () => {
     assert.equal(stateCodeFromText('Maharashtra'), '27');
     assert.equal(stateCodeFromText('29'), '29');
-    assert.equal(stateCodeFromText('27AABCM1234K1Z8'), '27');
+    assert.equal(stateCodeFromText('27AABCM1234K1ZM'), '27');
     assert.equal(stateCodeFromText(''), '');
   });
 });

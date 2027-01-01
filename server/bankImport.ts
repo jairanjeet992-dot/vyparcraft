@@ -792,6 +792,8 @@ export interface ExistingBookEntry {
   label: string; // party name / category / vendor
   narration: string;
   source: string; // e.g. "Payment PAY-123", "Expense: Office Rent"
+  /** Bank reference / UTR / cheque number when the book entry carries one. */
+  ref_no?: string;
 }
 
 export function normalizeNameKey(name: string): string {
@@ -983,15 +985,22 @@ export function buildReviewRows(extract: ExtractResult, ctx: EnrichContext): Ban
   return rows;
 }
 
+/**
+ * Duplicate rows inside one statement. Amount alone never makes a
+ * duplicate: date + amount + party + reference must all agree. Two
+ * same-day payments of the same amount to the same party with different
+ * UTR/reference numbers are two real transactions and both stay selected.
+ * When the statement gives no reference, the full narration stands in for
+ * party + reference.
+ */
 export function markDuplicates(rows: BankImportRow[]): void {
   const seen = new Map<string, number>();
   for (const r of rows) {
-    const key = [
-      r.date,
-      r.debit.toFixed(2),
-      r.credit.toFixed(2),
-      r.narration.toLowerCase().replace(/\s+/g, ' ').trim(),
-    ].join('|');
+    const ref = (r.ref_no || r.cheque_no || '').trim().toUpperCase();
+    const identity = ref
+      ? `party:${normalizeNameKey(r.party_name)}|ref:${ref}`
+      : `narr:${r.narration.toLowerCase().replace(/\s+/g, ' ').trim()}`;
+    const key = [r.date, r.debit.toFixed(2), r.credit.toFixed(2), identity].join('|');
     const first = seen.get(key);
     if (first !== undefined) r.duplicate_of = first;
     else seen.set(key, r.row_no);
@@ -1015,6 +1024,19 @@ export function markAlreadyInBooks(rows: BankImportRow[], existing: ExistingBook
       if (used.has(i)) continue;
       const e = existing[i];
       if (e.direction !== direction || Math.abs(e.amount - amount) > 0.01) continue;
+      // Reference decides when both sides carry one: same party + same
+      // amount + different UTR/cheque = a different transaction, not a
+      // duplicate; the same reference is the same transaction even if the
+      // book date is a few days off.
+      const rowRef = (r.ref_no || r.cheque_no || '').trim().toUpperCase();
+      const bookRef = (e.ref_no || '').trim().toUpperCase();
+      if (rowRef && bookRef) {
+        if (rowRef !== bookRef) continue;
+        r.already_in_books = `${e.source} on ${e.date} (same reference ${rowRef})`;
+        used.add(i);
+        possible = null;
+        break;
+      }
       if (dayDiff(r.date, e.date) > 2) continue;
       const labelKey = normalizeNameKey(e.label);
       const partyKey = normalizeNameKey(r.party_name);

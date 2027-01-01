@@ -132,6 +132,14 @@ export function detectSettlementMapping(rows: string[][]): SettlementDetection {
 
 export interface SettlementRow {
   row_no: number;
+  /**
+   * 'sale' for a normal order, 'credit_note' for a refund/return row
+   * (negative amount/taxable/tax in the sheet). Amounts on a credit_note row
+   * are positive magnitudes — the same convention as credit notes already in
+   * books, where doc_type carries the sign. A refund must NEVER post as a
+   * positive sale.
+   */
+  doc_type: 'sale' | 'credit_note';
   order_id: string;
   date: string;
   item_name: string;
@@ -230,11 +238,43 @@ export function rowsToSettlement(
 
     const taxableCell = cellNum(get(row, 'taxable_value'));
     const gross = cellNum(get(row, 'gross_amount'));
+    const qtyCell = cellNum(get(row, 'qty'));
     const discount = Math.abs(cellNum(get(row, 'discount')) ?? 0);
     const shipping = Math.abs(cellNum(get(row, 'shipping_charged')) ?? 0);
-    if (gstRate === null) {
-      gstRate = opts.defaultGstRate ?? 18;
-      warnings.push(`GST rate not in sheet — assumed ${gstRate}% (please check)`);
+
+    // Refund / return row: any negative amount, taxable, tax or qty means
+    // money went back to the buyer. It must become a credit note, never a
+    // positive sale (Math.abs alone used to flip -1180 into a +1180 sale).
+    const isRefund =
+      (taxableCell !== null && taxableCell < 0) ||
+      (gross !== null && gross < 0) ||
+      (cgstCell !== null && cgstCell < 0) ||
+      (sgstCell !== null && sgstCell < 0) ||
+      (igstCell !== null && igstCell < 0) ||
+      (qtyCell !== null && qtyCell < 0);
+    const docType: SettlementRow['doc_type'] = isRefund ? 'credit_note' : 'sale';
+    // Rows that need a human look before posting start unselected.
+    let needsReview = false;
+    if (isRefund) {
+      needsReview = true;
+      warnings.push(
+        'Refund/return row (negative amount in sheet) — this will post as a CREDIT NOTE (sales return), not a sale. ' +
+          'Please review and tick it only if the return is correct.',
+      );
+    }
+
+    // GST rate: from the sheet, else derived from the tax amounts in the
+    // sheet, else an explicit caller-chosen default. Never silently invent
+    // 18% — an unknown rate stays 0 and the row is held for review.
+    let gstRateUnknown = false;
+    if (gstRate === null && taxFromFile === null) {
+      if (opts.defaultGstRate !== undefined && opts.defaultGstRate !== null) {
+        gstRate = opts.defaultGstRate;
+        warnings.push(`GST rate not in sheet — using the default ${gstRate}% you chose (please check)`);
+      } else {
+        gstRate = 0;
+        gstRateUnknown = true;
+      }
     }
 
     let taxable: number;
@@ -242,10 +282,26 @@ export function rowsToSettlement(
       taxable = round2(Math.abs(taxableCell));
     } else if (gross !== null) {
       const base = Math.abs(gross) - discount + shipping;
-      taxable = opts.amountsIncludeTax === false ? round2(base) : round2(base / (1 + gstRate / 100));
+      if (opts.amountsIncludeTax === false) {
+        taxable = round2(base);
+      } else if (gstRate === null && taxFromFile !== null) {
+        // Gross includes tax and the sheet gives the tax: taxable = gross - tax.
+        taxable = round2(base - taxFromFile);
+      } else {
+        taxable = round2(base / (1 + (gstRate ?? 0) / 100));
+      }
     } else {
       taxable = 0;
       warnings.push('No sale amount found in this row');
+    }
+    if (gstRate === null) {
+      // Tax amounts are in the sheet, so the rate is arithmetic, not a guess.
+      gstRate = taxable > 0 && taxFromFile !== null ? round2((taxFromFile / taxable) * 100) : 0;
+      if (gstRate === 0 && taxFromFile !== null && taxFromFile > 0) gstRateUnknown = true;
+    }
+    if (gstRateUnknown) {
+      needsReview = true;
+      warnings.push('GST rate not in sheet — left at 0% (not assumed). Please fill the correct GST rate before posting.');
     }
     if (taxFromFile !== null && taxable > 0 && gstRate > 0) {
       const expected = round2((taxable * gstRate) / 100);
@@ -269,26 +325,37 @@ export function rowsToSettlement(
       sgst = round2(tax - cgst);
     }
     const total = round2(taxable + cgst + sgst + igst);
-    const fees = round2(Math.abs(cellNum(get(row, 'fees')) ?? 0));
-    const tcs = round2(Math.abs(cellNum(get(row, 'tcs')) ?? 0));
-    const tds = round2(Math.abs(cellNum(get(row, 'tds')) ?? 0));
+    // Sale rows: sheets often print fees/TCS/TDS as negative deductions, so
+    // keep the magnitude. Credit-note rows: keep the sign from the sheet —
+    // a negative fee there is a fee refunded by the marketplace, not a new
+    // fee expense.
+    const signedOrAbs = (v: number | null): number =>
+      round2(isRefund ? (v ?? 0) : Math.abs(v ?? 0));
+    const fees = signedOrAbs(cellNum(get(row, 'fees')));
+    const tcs = signedOrAbs(cellNum(get(row, 'tcs')));
+    const tds = signedOrAbs(cellNum(get(row, 'tds')));
     const netPayout = cellNum(get(row, 'net_payout'));
     if (netPayout !== null) {
-      const expectedNet = round2(total - fees - tcs - tds);
+      const signedTotal = isRefund ? -total : total;
+      const expectedNet = round2(signedTotal - fees - tcs - tds);
       if (Math.abs(expectedNet - netPayout) > Math.max(2, total * 0.01)) {
         warnings.push(`Net payout ₹${netPayout} does not match total − fees − TCS − TDS (₹${expectedNet}). Returns/refunds may be mixed in this sheet.`);
       }
     }
     const hsn = get(row, 'hsn_sac').replace(/[^0-9]/g, '');
-    if (!hsn) warnings.push('HSN/SAC is missing');
+    if (!hsn) {
+      needsReview = true;
+      warnings.push('HSN/SAC is missing — left blank (not guessed). Please fill it before posting.');
+    }
 
     out.push({
       row_no: i - start + 1,
+      doc_type: docType,
       order_id: orderId,
       date,
-      item_name: get(row, 'item_name') || 'Marketplace Sale',
-      hsn_sac: hsn || '8471',
-      qty: Math.abs(cellNum(get(row, 'qty')) ?? 1) || 1,
+      item_name: get(row, 'item_name') || (isRefund ? 'Marketplace Return' : 'Marketplace Sale'),
+      hsn_sac: hsn,
+      qty: Math.abs(qtyCell ?? 1) || 1,
       taxable,
       cgst,
       sgst,
@@ -303,7 +370,7 @@ export function rowsToSettlement(
       buyer_gstin: buyerGstin,
       warnings,
       duplicate: null,
-      selected: true,
+      selected: !needsReview,
     });
   }
   return out;

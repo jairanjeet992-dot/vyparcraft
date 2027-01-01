@@ -19,7 +19,7 @@ import {
   type SmtpSettings,
 } from './smtp.ts';
 
-const SUP = '29AABCN5544K1Z7';
+const SUP = '29AABCN5544K1Z4';
 
 function sampleResult() {
   const portal = [
@@ -32,7 +32,7 @@ function sampleResult() {
   return reconcile(portal, books, { period_from: '2026-11', period_to: '2026-11' });
 }
 
-const META = { company_name: 'Vinay Enterprises', company_gstin: '29ABCDE1234F1Z5', period_from: '2026-11', period_to: '2026-11', source_type: '2B' };
+const META = { company_name: 'Vinay Enterprises', company_gstin: '29AABCE1234F1Z1', period_from: '2026-11', period_to: '2026-11', source_type: '2B' };
 
 describe('xlsx writer', () => {
   it('round-trips through the reader with typed cells and multiple sheets', async () => {
@@ -154,7 +154,7 @@ describe('smtp settings + mime', () => {
   it('builds multipart MIME with base64 attachment', () => {
     const mime = buildMimeMessage(settings, {
       to: 'vendor@example.com',
-      subject: 'GST reconciliation differences — 29AABCN5544K1Z7',
+      subject: 'GST reconciliation differences — 29AABCN5544K1Z4',
       text: 'Dear Acme,\nPlease check.',
       attachments: [{ filename: 'gst-recon.xlsx', content: new Uint8Array([0x50, 0x4b, 3, 4]), content_type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }],
     }, 'testseed');

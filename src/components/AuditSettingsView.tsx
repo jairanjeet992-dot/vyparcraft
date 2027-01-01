@@ -957,7 +957,7 @@ export function SettingsView({ company, states, users, onRefresh, onSelectCompan
                     value={registrationType === 'unregistered' ? '' : gstin}
                     onChange={(e) => setGstin(e.target.value.toUpperCase())}
                     disabled={registrationType === 'unregistered'}
-                    placeholder={registrationType === 'unregistered' ? 'Not required for unregistered' : '29ABCDE1234F1Z5'}
+                    placeholder={registrationType === 'unregistered' ? 'Not required for unregistered' : '29AABCE1234F1Z1'}
                     className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm uppercase disabled:bg-slate-100"
                   />
                 </div>
@@ -1306,76 +1306,65 @@ export function SettingsView({ company, states, users, onRefresh, onSelectCompan
 
             <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
               <h3 className="font-semibold text-slate-800">Full JSON Backup &amp; Restore</h3>
-              <p className="text-xs text-slate-500">Download a complete offline JSON snapshot of {company.name} or restore parties &amp; items from a backup.</p>
+              <p className="text-xs text-slate-500">
+                Server-side backup of every {company.name} table (parties, items, invoices, payments, expenses and more).
+                Restore brings back deleted records in one transaction and never creates duplicates — restoring the same file twice is safe.
+              </p>
               <div className="flex flex-wrap items-center gap-3">
                 <button
                   type="button"
                   onClick={async () => {
-                    const [parties, items, invoices, payments, expenses, estimates, banks, cheques, loans] = await Promise.all([
-                      api.getParties(company.id),
-                      api.getItems(company.id),
-                      api.getInvoices(company.id),
-                      api.getPayments(company.id),
-                      api.getExpenses(company.id),
-                      api.getEstimates(company.id),
-                      api.getBankAccounts(company.id),
-                      api.getCheques(company.id),
-                      api.getLoans(company.id),
-                    ]);
-                    const snapshot = {
-                      app: 'VyparCraft',
-                      exported_at: new Date().toISOString(),
-                      company,
-                      parties,
-                      items,
-                      invoices,
-                      payments,
-                      expenses,
-                      estimates,
-                      banks,
-                      cheques,
-                      loans,
-                    };
-                    const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' });
-                    const url = URL.createObjectURL(blob);
-                    const a = document.createElement('a');
-                    a.href = url;
-                    a.download = `vyparcraft-backup-${company.id}-${new Date().toISOString().slice(0, 10)}.json`;
-                    a.click();
-                    URL.revokeObjectURL(url);
-                    setBackupMsg('Backup JSON downloaded');
+                    try {
+                      const res = await fetch(`/api/backup?companyId=${company.id}`);
+                      const snapshot = await res.json().catch(() => null);
+                      if (!res.ok || !snapshot) {
+                        setBackupMsg(snapshot?.error || 'Backup failed');
+                        return;
+                      }
+                      const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = `vyparcraft-backup-${company.id}-${new Date().toISOString().slice(0, 10)}.json`;
+                      a.click();
+                      URL.revokeObjectURL(url);
+                      const total = Object.values(snapshot.counts || {}).reduce((s: number, n) => s + Number(n || 0), 0);
+                      setBackupMsg(`Full backup downloaded (${total} records)`);
+                    } catch {
+                      setBackupMsg('Backup failed — server not reachable');
+                    }
                   }}
                   className="bg-slate-900 hover:bg-slate-800 text-white px-4 py-2 rounded-lg text-xs font-semibold cursor-pointer"
                 >
                   Download Full Backup (.json)
                 </button>
                 <label className="cursor-pointer bg-slate-100 hover:bg-slate-200 text-slate-700 px-3 py-2 rounded-lg text-xs font-semibold">
-                  Restore Parties &amp; Items JSON
+                  Restore Full Backup JSON
                   <input
                     type="file"
                     accept=".json"
                     className="hidden"
                     onChange={(e) => {
                       const f = e.target.files?.[0];
+                      e.target.value = '';
                       if (!f) return;
                       const reader = new FileReader();
                       reader.onload = async () => {
                         try {
-                          const data = JSON.parse(String(reader.result || '{}'));
-                          let restored = 0;
-                          if (Array.isArray(data.parties)) {
-                            for (const p of data.parties) {
-                              await api.createParty({ ...p, company_id: company.id });
-                              restored++;
-                            }
+                          const backup = JSON.parse(String(reader.result || '{}'));
+                          const res = await fetch('/api/backup/restore', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ company_id: company.id, backup }),
+                          });
+                          const data = await res.json().catch(() => null);
+                          if (!res.ok || !data?.ok) {
+                            setBackupMsg(data?.error || 'Invalid backup JSON file');
+                            return;
                           }
-                          if (Array.isArray(data.items)) {
-                            for (const it of data.items) {
-                              await api.createItem({ ...it, company_id: company.id });
-                              restored++;
-                            }
-                          }
-                          setBackupMsg(`Restored ${restored} master records`);
+                          setBackupMsg(
+                            `Restore complete: ${data.total_restored} record(s) restored, ${data.total_skipped} already present (no duplicates)`,
+                          );
                           await onRefresh();
                         } catch {
                           setBackupMsg('Invalid backup JSON file');

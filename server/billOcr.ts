@@ -94,7 +94,7 @@ const GST_STATE_CODES = new Set([
 ]);
 
 function extractGstin(text: string, warnings: string[]): string | null {
-  // Allow OCR spacing: "29 AABCN 5544K 1Z7"
+  // Allow OCR spacing: "29 AABCN 5544K 1Z4"
   const candidates = [...text.matchAll(/\b[0-9]{2}\s?[A-Z]{5}\s?[0-9]{4}\s?[A-Z]\s?[1-9A-Z]\s?Z\s?[0-9A-Z]\b/gi)]
     .map((m) => m[0].replace(/\s+/g, '').toUpperCase());
   for (const candidate of candidates) {

@@ -10,7 +10,7 @@ const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0
 const SAMPLE_BILL = [
   'TAX INVOICE',
   'Nandi Wholesale Traders',
-  'GSTIN: 29AABCN5544K1Z7',
+  'GSTIN: 29AABCN5544K1Z4',
   'Invoice No: PUR-OCR-991',
   'Date: 14/12/2026',
   '1. Thermal Printer | 8443 | 2 | 4800 | 18% | 11328',
@@ -25,7 +25,7 @@ describe('parseBillText (pure extraction, no OCR needed)', () => {
   it('extracts party, GSTIN, invoice no, date, tax and total from a sample bill', () => {
     const f = parseBillText(SAMPLE_BILL);
     assert.equal(f.party_name, 'Nandi Wholesale Traders');
-    assert.equal(f.party_gstin, '29AABCN5544K1Z7');
+    assert.equal(f.party_gstin, '29AABCN5544K1Z4');
     assert.equal(f.invoice_no, 'PUR-OCR-991');
     assert.equal(f.invoice_date, '2026-12-14');
     assert.equal(f.taxable_value, 12700);
@@ -43,7 +43,7 @@ describe('parseBillText (pure extraction, no OCR needed)', () => {
   it('reads Indian lakh/crore comma amounts and IGST rate', () => {
     const f = parseBillText([
       'Sharma Electronics',
-      'GSTIN: 27AABCM1234K1Z8',
+      'GSTIN: 27AABCM1234K1ZM',
       'Bill No: SE/2026/45',
       'Invoice Date: 05-Jan-2026',
       'Taxable Value: 1,23,456.78',
@@ -60,8 +60,8 @@ describe('parseBillText (pure extraction, no OCR needed)', () => {
   });
 
   it('accepts a GSTIN printed with spaces', () => {
-    const f = parseBillText('Acme Traders\nGSTIN: 29 AABCN 5544K 1Z7\nGrand Total: 1,180');
-    assert.equal(f.party_gstin, '29AABCN5544K1Z7');
+    const f = parseBillText('Acme Traders\nGSTIN: 29 AABCN 5544K 1Z4\nGrand Total: 1,180');
+    assert.equal(f.party_gstin, '29AABCN5544K1Z4');
   });
 
   it('rejects a GSTIN with an invalid state code instead of accepting it', () => {
@@ -167,7 +167,7 @@ describe('ocrBillImage (engine abstraction)', () => {
     if (result.status === 'ok') {
       assert.equal(result.engine, 'test-engine');
       assert.equal(result.ocr_confidence, 91.5);
-      assert.equal(result.fields.party_gstin, '29AABCN5544K1Z7');
+      assert.equal(result.fields.party_gstin, '29AABCN5544K1Z4');
       assert.equal(result.fields.grand_total, 14800);
     }
   });

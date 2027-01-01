@@ -70,7 +70,7 @@ describe('document checklist + WhatsApp template (Phase 4)', () => {
 
 function makeCompany(patch: Partial<Company> = {}): Company {
   return {
-    id: 1, name: 'Sample Traders', gstin: '29AABCA0000A1Z5', state_code: '29', state_name: 'Karnataka',
+    id: 1, name: 'Sample Traders', gstin: '29AABCA0000A1ZT', state_code: '29', state_name: 'Karnataka',
     tax_regime: 'regular', registration_type: 'regular', fy_start: '2026-04-01', address: '', phone: '', email: '',
     created_at: '', einvoice_enabled: 0, cess_enabled: 0, ...patch,
   } as Company;
@@ -78,7 +78,7 @@ function makeCompany(patch: Partial<Company> = {}): Company {
 
 function makeInvoice(patch: Partial<Invoice> & { party?: Party; items?: InvoiceItem[] } = {}): Invoice & { party?: Party; items: InvoiceItem[] } {
   const party: Party = {
-    id: 1, company_id: 1, name: 'Kaveri Retail', type: 'customer', gstin: '29AABCK4321L1Z2',
+    id: 1, company_id: 1, name: 'Kaveri Retail', type: 'customer', gstin: '29AABCK4321L1ZG',
     gst_treatment: 'registered', state_code: '29', state_name: 'Karnataka', phone: '', email: '', address: '',
     opening_balance: 0, created_at: '',
   };

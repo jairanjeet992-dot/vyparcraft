@@ -58,7 +58,7 @@ describe('Accountant automation Phase 2-5 API', () => {
 
     const csv = [
       'Invoice No,Invoice Date,Party Name,GSTIN,Item,HSN,Qty,Rate,GST %,Taxable Value,CGST,SGST,Total',
-      'PUR-E2E-1,05/12/2026,Nandi Wholesale Traders,29AABCN5544K1Z7,Thermal Printer,8443,2,4800,18,9600,864,864,11328',
+      'PUR-E2E-1,05/12/2026,Nandi Wholesale Traders,29AABCN5544K1Z4,Thermal Printer,8443,2,4800,18,9600,864,864,11328',
     ].join('\n');
     const parsed = await apiJson<{ needs_mapping: boolean; bills: Array<Record<string, unknown>> }>('/bill-import/parse', 'POST', {
       company_id: cid,
@@ -101,7 +101,7 @@ describe('Accountant automation Phase 2-5 API', () => {
     const textBill = [
       'TAX INVOICE',
       'Nandi Wholesale Traders',
-      'GSTIN: 29AABCN5544K1Z7',
+      'GSTIN: 29AABCN5544K1Z4',
       'Invoice No: PUR-DOC-1',
       'Date: 05/12/2026',
       '1. Thermal Printer | 8443 | 2 | 4800 | 18% | 11328',
@@ -128,7 +128,7 @@ describe('Accountant automation Phase 2-5 API', () => {
       assert.ok(photo.data.message.includes('No data was guessed'));
     }
 
-    const payload = { SellerGstin: '29AABCN5544K1Z7', DocNo: 'INV-QR-1', DocTyp: 'INV', DocDt: '05/12/2026', TotInvVal: 11328, Irn: 'b'.repeat(64) };
+    const payload = { SellerGstin: '29AABCN5544K1Z4', DocNo: 'INV-QR-1', DocTyp: 'INV', DocDt: '05/12/2026', TotInvVal: 11328, Irn: 'b'.repeat(64) };
     const jwt = `${Buffer.from('{"alg":"RS256"}').toString('base64url')}.${Buffer.from(JSON.stringify({ data: JSON.stringify(payload) })).toString('base64url')}.sig`;
     const qr = await apiJson<{ doc_no: string; signature_verified: boolean }>('/bill-import/parse-qr', 'POST', { text: jwt });
     assert.equal(qr.data.doc_no, 'INV-QR-1');
@@ -145,7 +145,7 @@ describe('Accountant automation Phase 2-5 API', () => {
     assert.ok(xml.includes('VCHTYPE="Sales"'));
 
     const importXml = `<ENVELOPE><BODY><IMPORTDATA><REQUESTDATA>
-      <TALLYMESSAGE><LEDGER NAME="Tally Buyer" ACTION="Create"><NAME>Tally Buyer</NAME><PARENT>Sundry Debtors</PARENT><PARTYGSTIN>27AABCT1111A1Z5</PARTYGSTIN></LEDGER></TALLYMESSAGE>
+      <TALLYMESSAGE><LEDGER NAME="Tally Buyer" ACTION="Create"><NAME>Tally Buyer</NAME><PARENT>Sundry Debtors</PARENT><PARTYGSTIN>27AABCT1111A1Z8</PARTYGSTIN></LEDGER></TALLYMESSAGE>
       <TALLYMESSAGE><VOUCHER VCHTYPE="Sales"><DATE>20261210</DATE><VOUCHERNUMBER>TLY-1</VOUCHERNUMBER><PARTYLEDGERNAME>Tally Buyer</PARTYLEDGERNAME>
       <ALLLEDGERENTRIES.LIST><LEDGERNAME>Tally Buyer</LEDGERNAME><AMOUNT>-11800</AMOUNT></ALLLEDGERENTRIES.LIST>
       <ALLLEDGERENTRIES.LIST><LEDGERNAME>Sales A/c</LEDGERNAME><AMOUNT>10000</AMOUNT></ALLLEDGERENTRIES.LIST>

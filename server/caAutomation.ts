@@ -161,6 +161,7 @@ export interface ParsedBulkInvoiceRow {
   qty: number;
   rate: number;
   gst_rate: number;
+  warnings: string[];
 }
 
 export function parseBulkInvoiceCsv(csvText: string, defaultPos: string): ParsedBulkInvoiceRow[] {
@@ -178,6 +179,7 @@ export function parseBulkInvoiceCsv(csvText: string, defaultPos: string): Parsed
     const gstin = (c[4] || '').toUpperCase();
     const pos = c[5] || (gstin.length >= 2 ? gstin.slice(0, 2) : defaultPos);
     const docRaw = (c[2] || 'sale').toLowerCase();
+    const hsn = (c[7] || '').trim();
     rows.push({
       invoice_no: c[0] || `BULK-${i}`,
       invoice_date: c[1] || new Date().toISOString().slice(0, 10),
@@ -186,10 +188,11 @@ export function parseBulkInvoiceCsv(csvText: string, defaultPos: string): Parsed
       party_gstin: gstin,
       place_of_supply: pos,
       item_name: c[6] || 'Goods / Service',
-      hsn_sac: c[7] || '8471',
+      hsn_sac: hsn,
       qty: Number(c[8]) || 1,
       rate: Number(c[9]) || 0,
       gst_rate: Number(c[10] ?? 18),
+      warnings: hsn ? [] : ['HSN/SAC is missing in the sheet — left blank (not guessed). Please fill the correct HSN before posting.'],
     });
   }
   return rows;
