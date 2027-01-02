@@ -121,19 +121,25 @@ describe('B2C(L) threshold is ₹1 lakh', () => {
   });
 });
 
-describe('summary JSON wording is honest (not portal-upload JSON)', () => {
-  it('GstReturnsView does not claim portal JSON filing readiness', () => {
+describe('portal JSON wording is honest (upload manual, gaps warned)', () => {
+  it('GstReturnsView labels portal JSON and summary JSON distinctly, warnings shown', () => {
     const ui = readFileSync(new URL('../src/components/GstReturnsView.tsx', import.meta.url), 'utf8');
-    assert.ok(ui.includes('Summary JSON (portal upload ke liye nahi)'));
+    assert.ok(ui.includes('GSTR-1 Portal JSON (upload ke liye)'));
+    assert.ok(ui.includes('Summary JSON (record ke liye)'));
+    assert.ok(ui.includes('portalWarnings'));
     assert.ok(!ui.includes('Ready for portal JSON filing'));
     assert.ok(!ui.includes('Export GST JSON'));
   });
 
   it('README states the limits plainly', () => {
     const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
-    assert.ok(!readme.includes('JSON export, upload khud'));
     assert.ok(!readme.includes('181'));
     assert.match(readme, /summary JSON/i);
+    // Portal JSON exists now, but the untested-upload and Table 11 gaps
+    // must stay stated plainly next to the claim.
+    assert.match(readme, /portal-upload JSON/i);
+    assert.match(readme, /actual upload on the live GST portal has \*\*not\*\*/);
+    assert.match(readme, /Table 11/);
     assert.match(readme, /RCM purchase par \*\*self-invoice document\*\*/);
     assert.match(readme, /RCMDOM/);
     assert.match(readme, /14 digit/);

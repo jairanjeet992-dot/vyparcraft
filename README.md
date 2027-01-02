@@ -13,7 +13,7 @@ with **no monthly subscription** and your data stored on **your own computer**.
 
 [![CI](https://github.com/jairanjeet992-dot/vyparcraft/actions/workflows/ci.yml/badge.svg)](https://github.com/jairanjeet992-dot/vyparcraft/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/Tests-299%20passing-brightgreen)](package.json)
+[![Tests](https://img.shields.io/badge/Tests-321%20passing-brightgreen)](package.json)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-lightgrey)](https://github.com/jairanjeet992-dot/vyparcraft/releases/latest)
 [![Offline](https://img.shields.io/badge/Works-100%25%20Offline-success)](#why-vyparcraft)
 [![Made for India](https://img.shields.io/badge/Made%20for-India%20GST-orange)](#gst-features)
@@ -117,18 +117,27 @@ with GSTR reconciliation and bank imports, VyparCraft is built for exactly that.
 - **GSTR-1, GSTR-3B, GSTR-4 and GSTR-9** summary reports with pre-filing error checks
   (credit-note 30-November limit, B2C-Large ₹1 lakh threshold, HSN 4/6-digit rule,
   composition limits, e-invoice ₹5 crore warning)
+- **GSTR-1 portal-upload JSON** in the GST Returns Offline Tool format
+  (`gstin`, `fp`, `b2b`, `b2cl`, `b2cs`, `exp`, `nil`, `cdnr`, `cdnur`,
+  `hsn` with B2B/B2C split, `doc_issue`) — download it and upload on
+  gst.gov.in under GSTR-1 → Prepare Offline. Anything the data cannot fill
+  honestly (Table 11 advance rate/place-of-supply, export shipping-bill
+  details) is left out with a warning on screen, never guessed
 - **E-invoice JSON export** in IRP format with manual IRN entry — no fake IRNs are generated
 - **RCM self-invoices** for reverse-charge purchases: `RCMDOM` (unregistered supplier)
   and `RCMIMP` (import of services), with the 1 January 2027 IRN requirement
   (Notification 04/2026–Central Tax) and 30-day Rule 47A deadline warnings
 - **E-way bill** numbers of 12 or 14 digits (consolidated 10 or 11) accepted,
   per the January 2027 GSTN advisory
-- GSTR-1 Table 11 advance received/adjusted, GSTR-7A Table 7 invoice-wise working
+- GSTR-1 Table 11 advance received/adjusted totals in the summary report
+  (not in the portal JSON yet — see Honest Limits), GSTR-7A Table 7 invoice-wise working
 - ITC safeguards: blank-GSTIN invoices are never auto-matched, IMS-rejected
   documents are flagged not-to-claim, 180-day payment rule warnings
 
-> **Note:** the GSTR export is a **summary JSON for your records — it is not the
-> GST portal upload JSON**. Filing on the portal is still done by you or your CA.
+> **Note:** there are two JSON downloads — the **GSTR-1 Portal JSON** for
+> upload on gst.gov.in, and a **summary JSON** for your own records.
+> VyparCraft does not log in to the portal: you upload the file, check the
+> portal summary against your books, and file with EVC/DSC yourself.
 > RCM liability/ITC posting and TDS/TCS are currently note-only. See
 > [Honest Limits](#honest-limits--what-vyparcraft-does-not-do-yet).
 
@@ -198,8 +207,19 @@ with GSTR reconciliation and bank imports, VyparCraft is built for exactly that.
 
 We would rather tell you plainly than oversell:
 
-- ❌ **No direct GST portal filing** — GSTR exports are summaries, not portal-upload
-  JSON. You or your CA file on the portal.
+- ❌ **No direct GST portal filing** — VyparCraft makes the GSTR-1
+  portal-upload JSON, but it does not log in to gst.gov.in. You upload the
+  file (Prepare Offline), check the portal summary, and file yourself.
+  The JSON structure and figures are covered by automated tests against a
+  hand-worked month; an actual upload on the live GST portal has **not**
+  been tested yet, so check the first upload's summary carefully.
+- ⚠️ **GSTR-1 JSON gaps, warned on screen instead of guessed:** Table 11
+  advances (`at`/`txpd`) are not emitted because advance payments store no
+  GST rate / place of supply — fill Table 11 on the portal if tax applies
+  to your advances. Export shipping-bill number/date/port, outward
+  reverse-charge flag (`rchrg` is always `N`), e-commerce operator tables
+  (14/15), deemed exports and amendment tables (9A/10) are not modelled.
+  Nil-rated, exempt and non-GST lines all go to Table 8 `nil_amt`.
 - ❌ **No login / multi-user** — it is a local, single-user app; no staff-wise
   permissions yet. Do not expose it directly to the internet.
 - ❌ **RCM liability/ITC posting and TDS/TCS are note-only** (the RCM self-invoice
@@ -213,7 +233,8 @@ We would rather tell you plainly than oversell:
 
 ### Hindi me short me — seemayein saaf-saaf
 
-- GSTR export **summary JSON** hai, portal-upload wala JSON nahi — filing portal par khud karni hogi.
+- **GSTR-1 Portal JSON** banta hai (portal par upload ke liye), lekin VyparCraft portal par login nahi karta — upload, summary check aur filing aapko khud karni hogi. Portal par asal upload abhi test nahi hua hai, pehli baar summary dhyaan se milana.
+- Table 11 advance ka rate/place-of-supply store nahi hota, isliye advance JSON me nahi jata — warning dikhti hai, portal par manually bharna hoga. Export shipping bill, outward reverse charge aur e-commerce Table 14/15 bhi abhi nahi hain.
 - RCM purchase par **self-invoice document** banta hai (RCMDOM / RCMIMP), IRN workflow ke saath; RCM liability/ITC posting aur TDS/TCS abhi note-only hain.
 - E-way bill 12 ya **14 digit**, consolidated 10 ya 11 digit — dono chalte hain.
 - WhatsApp reminder manual hai, **auto-send nahi hota** — Send aapko khud dabana padta hai.
@@ -235,7 +256,7 @@ Indicative listed prices around December 2026, GST extra:
 | **Bill photo OCR** | ✅ With review screen | ✅ AI credits | ❌ | ✅ | ❌ |
 | **Tally connection** | ✅ XML + direct push | Import | Export | ✅ Direct push | — (is Tally) |
 | **CA tools** | ✅ | Partial | ❌ | ✅ | ❌ |
-| **Direct portal filing** | ❌ Summary only | ✅ | ✅ | ✅ | ✅ |
+| **Direct portal filing** | ⚠️ GSTR-1 JSON export, upload manual | ✅ | ✅ | ✅ | ✅ |
 | **Mobile app** | ❌ Roadmap | ✅ | ✅ | ✅ | ❌ |
 
 Paid software charges for cloud hosting, portal filing, mobile apps and support.
@@ -258,8 +279,10 @@ and it can also push entries into TallyPrime if you continue using Tally.
 It does not yet offer Tally's multi-user security or direct portal filing.
 
 **Can it file GSTR-1 / GSTR-3B on the GST portal?**
-No. It prepares GSTR-1/3B summaries and reconciliation so filing is fast and
-error-checked, but the actual filing is done on the portal by you or your CA.
+Not directly. It prepares the GSTR-1 portal-upload JSON plus GSTR-1/3B
+summaries and reconciliation, but uploading the file on gst.gov.in,
+checking the portal summary and filing with EVC/DSC is done by you or
+your CA. GSTR-3B is a summary working, not a portal JSON.
 
 **Where is my data stored? Is it safe?**
 In a single SQLite file on your computer. Use the built-in full backup
@@ -289,7 +312,7 @@ Then open **http://localhost:5173**
 | Command | Purpose |
 |---|---|
 | `npm run dev` | Run the app (API + web) |
-| `npm test` | Run the 299 tests |
+| `npm test` | Run the 321 tests |
 | `npm run typecheck` | TypeScript check |
 | `npm run build` | Production build (`dist/`) |
 | `npm run electron` | Preview the desktop app |

@@ -21,6 +21,8 @@ export function GstReturnsView({ period, onChangePeriod, summary, initialSubTab 
   const [gstr1SectionFilter, setGstr1SectionFilter] = useState<string>('ALL');
   const [showErrorsDetail, setShowErrorsDetail] = useState(false);
   const [compRate, setCompRate] = useState<number>(1);
+  const [portalWarnings, setPortalWarnings] = useState<string[]>([]);
+  const [portalBusy, setPortalBusy] = useState(false);
   const prefs = getVyaparPrefs(summary?.company.id);
 
   const exportJson = () => {
@@ -32,6 +34,36 @@ export function GstReturnsView({ period, onChangePeriod, summary, initialSubTab 
     a.download = `vyparcraft-gst-summary-${summary.company.gstin || 'return'}-${summary.period}.json`;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  // Asli GSTR-1 portal-upload JSON (gst.gov.in -> Prepare Offline -> Upload).
+  // Jo cheez data me nahi hai (Table 11 advance rate/POS, shipping bill)
+  // uski warning download ke saath screen par dikhti hai — chhupayi nahi jati.
+  const exportPortalJson = async () => {
+    if (!summary || portalBusy) return;
+    setPortalBusy(true);
+    try {
+      const res = await fetch(
+        `/api/gst-returns/gstr1-portal-json?companyId=${summary.company.id}&period=${period}`,
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.json) {
+        setPortalWarnings([data.error || 'GSTR-1 portal JSON nahi ban paya.']);
+        return;
+      }
+      setPortalWarnings(Array.isArray(data.warnings) ? data.warnings : []);
+      const blob = new Blob([JSON.stringify(data.json, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = data.filename || `GSTR1-${period}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      setPortalWarnings(['GSTR-1 portal JSON download fail ho gaya — server chal raha hai ya nahi check karo.']);
+    } finally {
+      setPortalBusy(false);
+    }
   };
 
   const exportHsnCsv = () => {
@@ -72,13 +104,20 @@ export function GstReturnsView({ period, onChangePeriod, summary, initialSubTab 
             className="border border-slate-300 bg-white rounded-lg px-3 py-2 text-sm"
           />
           <button
+            onClick={exportPortalJson}
+            disabled={!summary || portalBusy}
+            title="GST portal par upload hone wala GSTR-1 JSON — gst.gov.in par Returns Dashboard → GSTR-1 → Prepare Offline → Upload me ye file dalo. Jo data VyparCraft me nahi hai (jaise Table 11 advance ka rate, export shipping bill) uski warning download ke baad yahin dikhegi."
+            className="inline-flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white px-4 py-2 rounded-lg text-sm font-medium"
+          >
+            <Download className="w-4 h-4" /> {portalBusy ? 'Ban raha hai…' : 'GSTR-1 Portal JSON (upload ke liye)'}
+          </button>
+          <button
             onClick={exportJson}
             disabled={!summary}
-            title="VyparCraft summary JSON hai — GST portal par upload hone wala GSTR JSON nahi hai. Portal filing ke liye figures portal par khud bharne honge."
-
+            title="VyparCraft summary JSON hai — apne record ke liye. Portal upload ke liye upar wala GSTR-1 Portal JSON button use karo."
             className="inline-flex items-center gap-2 bg-slate-900 hover:bg-slate-800 text-white px-4 py-2 rounded-lg text-sm font-medium"
           >
-            <Download className="w-4 h-4" /> Summary JSON (portal upload ke liye nahi)
+            <Download className="w-4 h-4" /> Summary JSON (record ke liye)
           </button>
           <button
             onClick={exportHsnCsv}
@@ -97,6 +136,18 @@ export function GstReturnsView({ period, onChangePeriod, summary, initialSubTab 
           )}
         </div>
       </div>
+
+      {portalWarnings.length > 0 && (
+        <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 text-xs text-amber-900 space-y-1">
+          <p className="font-bold flex items-center gap-1.5">
+            <AlertTriangle className="w-4 h-4 text-amber-500" />
+            GSTR-1 Portal JSON — upload se pehle ye check kar lo ({portalWarnings.length} warning)
+          </p>
+          {portalWarnings.map((w, i) => (
+            <p key={i}>• {w}</p>
+          ))}
+        </div>
+      )}
 
       <div className="flex gap-2 border-b border-slate-200">
         {[
@@ -177,7 +228,7 @@ export function GstReturnsView({ period, onChangePeriod, summary, initialSubTab 
               {showErrorsDetail && (
                 <div className="border-t border-slate-200 p-4">
                   {allErrs.length === 0 ? (
-                    <p className="text-xs text-emerald-700 font-medium">All GSTR-1 validation checks passed! Summary figures taiyaar hain — GST portal par filing khud karni hogi (ye portal-upload JSON nahi banata).</p>
+                    <p className="text-xs text-emerald-700 font-medium">All GSTR-1 validation checks passed! Upar wale &quot;GSTR-1 Portal JSON&quot; button se portal-upload file download karke gst.gov.in par Prepare Offline me upload karo, phir summary mila kar file karo.</p>
                   ) : (
                     <table className="w-full text-xs text-left">
                       <thead className="text-slate-500 uppercase border-b border-slate-200">

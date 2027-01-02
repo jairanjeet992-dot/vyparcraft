@@ -13,6 +13,7 @@ import {
   isEwayEnabled,
   isValidIrn,
 } from './gstEngine.ts';
+import { buildGstr1PortalJson, type Gstr1PortalDoc } from './gstr1Portal.ts';
 import {
   buildGstr7aTable7,
   buildRcmSelfInvoiceJson,
@@ -1327,6 +1328,60 @@ app.get('/api/gst-returns', (req, res) => {
     }),
     gstr9, itc_180_day_warnings: itc180Warnings,
   });
+});
+
+// GSTR-1 portal-upload JSON (gst.gov.in -> Prepare Offline -> Upload).
+// Separate from the summary above: this returns the GSTN offline-tool
+// shaped file plus warnings for anything the data cannot fill honestly
+// (Table 11 advance rate/POS, export shipping-bill details, ...).
+app.get('/api/gst-returns/gstr1-portal-json', (req, res) => {
+  const companyId = Number(req.query.companyId);
+  const period = String(req.query.period || '');
+  const company = db.prepare('SELECT * FROM companies WHERE id = ?').get(companyId) as Company | undefined;
+  if (!company) {
+    res.status(404).json({ error: 'Company not found' });
+    return;
+  }
+
+  // All statuses: cancelled documents still count in Table 13, drafts are
+  // reported as a warning by the builder.
+  const docs = db
+    .prepare('SELECT * FROM invoices WHERE company_id = ? AND invoice_date LIKE ?')
+    .all(companyId, `${period}%`) as unknown as Gstr1PortalDoc[];
+  const getParty = db.prepare('SELECT * FROM parties WHERE id = ?');
+  const getLines = db.prepare(
+    `SELECT ii.*, i.unit AS unit FROM invoice_items ii
+     LEFT JOIN items i ON i.id = ii.item_id WHERE ii.invoice_id = ?`,
+  );
+  for (const doc of docs) {
+    doc.party = getParty.get(doc.party_id) as unknown as Party;
+    doc.items = getLines.all(doc.id) as unknown as Gstr1PortalDoc['items'];
+  }
+
+  const advReceived = Number((db.prepare(
+    "SELECT COALESCE(SUM(amount),0) t FROM payments WHERE company_id = ? AND is_advance = 1 AND payment_type = 'in' AND payment_date LIKE ?",
+  ).get(companyId, `${period}%`) as { t: number }).t || 0);
+  const advAdjusted = Number((db.prepare(
+    `SELECT COALESCE(SUM(p.amount),0) t FROM payments p JOIN invoices i ON i.id = p.invoice_id
+     WHERE p.company_id = ? AND p.is_advance = 1 AND p.payment_type = 'in' AND i.invoice_date LIKE ?`,
+  ).get(companyId, `${period}%`) as { t: number }).t || 0);
+  const receiptVouchers = (db.prepare(
+    "SELECT payment_no FROM payments WHERE company_id = ? AND is_advance = 1 AND payment_type = 'in' AND payment_date LIKE ? ORDER BY payment_no",
+  ).all(companyId, `${period}%`) as Array<{ payment_no: string }>)
+    .map((r) => ({ voucher_no: r.payment_no }));
+
+  const result = buildGstr1PortalJson(period, company, docs, {
+    advanceReceivedUnstructuredTotal: advReceived,
+    advanceAdjustedUnstructuredTotal: advAdjusted,
+    receiptVouchers,
+  });
+  if (!result.ok) {
+    res.status(400).json({ error: result.errors[0], errors: result.errors, warnings: result.warnings });
+    return;
+  }
+  logAudit(companyId, 'GSTR1_PORTAL_JSON', 'gst_return', null,
+    `GSTR-1 portal JSON banaya period ${period} (${result.filename}), ${result.warnings.length} warning ke saath`);
+  res.json(result);
 });
 
 // Audit Trails
