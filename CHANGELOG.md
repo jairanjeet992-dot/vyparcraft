@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 This project does not use semantic-version releases yet; entries are grouped by
 branch/work batch with their date.
 
+## [1.1.0] — 2027-01-02
+
+Setup release with all fixes since v1.0.0 (23 Dec 2026): payment/outstanding
+and backup-restore fixes, accountant month + CA books audit fixes, GST
+changes effective 1 Jan 2027 (RCM self-invoice e-invoice RCMDOM/RCMIMP,
+14-digit e-way bill), professional README, and GSTR-1 portal-upload JSON
+export. 321 tests pass.
+
 ## [Unreleased] — `feat/taxone-parity` — 2026-12-22
 
 TaxOne-parity batch: TallyPrime direct push, bill photo OCR on all platforms,
